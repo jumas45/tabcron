@@ -1,0 +1,271 @@
+import { SchedulerEngine, type SchedulerEngineOptions } from './core/scheduler';
+import type {
+  JobDefinition,
+  JobHandler,
+  JobInput,
+  JobRunRecord,
+  StoredJobRecord,
+  TabCronEvent,
+} from './types';
+import type {
+  MessagePortLike,
+  TabCronStatus,
+  WorkerOutboundMessage,
+  WorkerRpcMethod,
+  WorkerRpcMethodMap,
+} from './worker/protocol';
+
+export interface StoragePersistLike {
+  persist: () => Promise<boolean>;
+}
+
+export interface TabCronClientOptions extends SchedulerEngineOptions {
+  /**
+   * Optional Dedicated Web Worker (or MessagePortLike) running `createSchedulerWorkerHost`.
+   * When omitted, `TabCronClient` runs `SchedulerEngine` directly in the current runtime.
+   */
+  worker?: MessagePortLike;
+  /** RPC call timeout in milliseconds when communicating with a worker. Defaults to 30000. */
+  rpcTimeoutMs?: number;
+}
+
+type EventListener = (event: TabCronEvent) => void;
+
+interface PendingRpc {
+  resolve: (value: any) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+export class TabCronClient {
+  private readonly worker?: MessagePortLike;
+  private readonly engine?: SchedulerEngine;
+  private readonly rpcTimeoutMs: number;
+  private readonly listeners = new Set<EventListener>();
+  private readonly pending = new Map<number, PendingRpc>();
+  private nextRequestId = 1;
+  private readonly onWorkerMessage?: (event: MessageEvent) => void;
+  private unsubscribeDirectEvents?: () => void;
+
+  constructor(options: TabCronClientOptions = {}) {
+    this.rpcTimeoutMs = options.rpcTimeoutMs ?? 30_000;
+
+    if (options.worker) {
+      this.worker = options.worker;
+      this.onWorkerMessage = (ev: MessageEvent) => {
+        const msg = ev.data as WorkerOutboundMessage | undefined;
+        if (!msg) return;
+
+        if (msg.kind === 'response') {
+          const entry = this.pending.get(msg.id);
+          if (!entry) return;
+          clearTimeout(entry.timer);
+          this.pending.delete(msg.id);
+          if (msg.ok) {
+            entry.resolve(msg.result);
+          } else {
+            entry.reject(new Error(msg.error));
+          }
+          return;
+        }
+
+        if (msg.kind === 'event') {
+          this.dispatchEvent(msg.event);
+        }
+      };
+      this.worker.addEventListener('message', this.onWorkerMessage);
+    } else {
+      this.engine = new SchedulerEngine(options);
+      this.unsubscribeDirectEvents = this.engine.onEvent((event) => {
+        this.dispatchEvent(event);
+      });
+    }
+  }
+
+  /**
+   * Opt-in helper calling `navigator.storage.persist()` to reduce browser IndexedDB eviction risk.
+   */
+  public static async requestPersistentStorage(
+    ...args: [storageManager?: StoragePersistLike]
+  ): Promise<boolean> {
+    const manager: StoragePersistLike | undefined =
+      args.length > 0
+        ? args[0]
+        : typeof navigator !== 'undefined' && 'storage' in navigator
+          ? navigator.storage
+          : undefined;
+
+    if (!manager || typeof manager.persist !== 'function') {
+      return false;
+    }
+
+    try {
+      return await manager.persist();
+    } catch {
+      return false;
+    }
+  }
+
+  public registerHandler<TPayload = unknown, TState = unknown>(
+    name: string,
+    handler: JobHandler<TPayload, TState>
+  ): void {
+    if (!this.engine) {
+      throw new Error(
+        'TabCronClient: Register handlers inside the worker host via host.registerHandler() when using worker mode.'
+      );
+    }
+    this.engine.registerHandler(name, handler);
+  }
+
+  public unregisterHandler(name: string): void {
+    if (!this.engine) {
+      throw new Error(
+        'TabCronClient: Unregister handlers inside the worker host via host.unregisterHandler() when using worker mode.'
+      );
+    }
+    this.engine.unregisterHandler(name);
+  }
+
+  public subscribe(listener: EventListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  public async start(): Promise<void> {
+    if (this.worker) {
+      await this.rpc('start', undefined);
+      return;
+    }
+    void this.engine!.start().catch((err) => {
+      console.error('TabCronClient: start() failed.', err);
+    });
+  }
+
+  public async stop(): Promise<void> {
+    if (this.worker) {
+      await this.rpc('stop', undefined);
+      return;
+    }
+
+    await this.engine!.stop();
+  }
+
+  public async dispose(): Promise<void> {
+    if (this.worker) {
+      try {
+        await this.rpc('stop', undefined);
+      } catch {
+        // Ignore errors if worker port is already closed.
+      } finally {
+        if (this.onWorkerMessage) {
+          this.worker.removeEventListener('message', this.onWorkerMessage);
+        }
+        for (const entry of this.pending.values()) {
+          clearTimeout(entry.timer);
+          entry.reject(new Error('TabCronClient disposed before RPC completed.'));
+        }
+        this.pending.clear();
+        this.listeners.clear();
+      }
+      return;
+    }
+
+    this.unsubscribeDirectEvents?.();
+    this.listeners.clear();
+    await this.engine!.stop();
+  }
+
+  public addJob<TPayload = unknown>(
+    input: JobInput<TPayload>
+  ): Promise<JobDefinition<TPayload>> {
+    if (this.worker) {
+      return this.rpc('addJob', { input }) as Promise<JobDefinition<TPayload>>;
+    }
+    return this.engine!.addJob(input);
+  }
+
+  public pauseJob(jobId: string): Promise<void> {
+    if (this.worker) {
+      return this.rpc('pauseJob', { jobId });
+    }
+    return this.engine!.pauseJob(jobId);
+  }
+
+  public resumeJob(jobId: string): Promise<void> {
+    if (this.worker) {
+      return this.rpc('resumeJob', { jobId });
+    }
+    return this.engine!.resumeJob(jobId);
+  }
+
+  public removeJob(jobId: string): Promise<void> {
+    if (this.worker) {
+      return this.rpc('removeJob', { jobId });
+    }
+    return this.engine!.removeJob(jobId);
+  }
+
+  public triggerJob(jobId: string): Promise<void> {
+    if (this.worker) {
+      return this.rpc('triggerJob', { jobId });
+    }
+    return this.engine!.triggerJob(jobId);
+  }
+
+  public listJobs(): Promise<StoredJobRecord[]> {
+    if (this.worker) {
+      return this.rpc('listJobs', undefined);
+    }
+    return this.engine!.listJobs();
+  }
+
+  public getJob(jobId: string): Promise<StoredJobRecord | undefined> {
+    if (this.worker) {
+      return this.rpc('getJob', { jobId });
+    }
+    return this.engine!.getJob(jobId);
+  }
+
+  public getRuns(jobId: string, limit?: number): Promise<JobRunRecord[]> {
+    if (this.worker) {
+      return this.rpc('getRuns', { jobId, limit });
+    }
+    return this.engine!.getRuns(jobId, limit);
+  }
+
+  public async getStatus(): Promise<TabCronStatus> {
+    if (this.worker) {
+      return this.rpc('getStatus', undefined);
+    }
+    return { isLeader: this.engine!.isLeader };
+  }
+
+  private rpc<M extends WorkerRpcMethod>(
+    method: M,
+    params: WorkerRpcMethodMap[M]['params']
+  ): Promise<WorkerRpcMethodMap[M]['result']> {
+    const id = this.nextRequestId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`TabCronClient: Worker RPC "${method}" timed out after ${this.rpcTimeoutMs}ms.`));
+      }, this.rpcTimeoutMs);
+
+      this.pending.set(id, { resolve, reject, timer });
+      this.worker!.postMessage({ kind: 'request', id, method, params });
+    });
+  }
+
+  private dispatchEvent(event: TabCronEvent): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch (err) {
+        console.error('TabCronClient: Event subscriber error.', err);
+      }
+    }
+  }
+}
