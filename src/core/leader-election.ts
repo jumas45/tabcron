@@ -90,6 +90,7 @@ export class LeaderElection {
         }
         throw err;
       })
+      .then(() => undefined)
       .finally(() => {
         this.leaderStatus = false;
         this.abortController = null;

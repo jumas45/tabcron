@@ -1,7 +1,7 @@
 type QueuedRequest = {
   name: string;
   mode: LockMode;
-  callback: LockGrantedCallback;
+  callback: LockGrantedCallback<any>;
   resolve: (value: any) => void;
   reject: (reason?: any) => void;
   signal?: AbortSignal;
@@ -16,20 +16,20 @@ export class FakeLockManager implements Pick<LockManager, 'request' | 'query'> {
   private readonly held = new Map<string, { name: string; mode: LockMode }>();
   private readonly queues = new Map<string, QueuedRequest[]>();
 
-  public request(name: string, callback: LockGrantedCallback): Promise<any>;
-  public request(
+  public request<T>(name: string, callback: LockGrantedCallback<T>): Promise<T>;
+  public request<T>(
     name: string,
     options: LockOptions,
-    callback: LockGrantedCallback
-  ): Promise<any>;
-  public request(
+    callback: LockGrantedCallback<T>
+  ): Promise<T>;
+  public request<T>(
     name: string,
-    optionsOrCallback: LockOptions | LockGrantedCallback,
-    maybeCallback?: LockGrantedCallback
-  ): Promise<any> {
+    optionsOrCallback: LockOptions | LockGrantedCallback<T>,
+    maybeCallback?: LockGrantedCallback<T>
+  ): Promise<T> {
     const options: LockOptions =
       typeof optionsOrCallback === 'function' ? {} : optionsOrCallback;
-    const callback: LockGrantedCallback =
+    const callback: LockGrantedCallback<T> =
       typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback!;
 
     const mode: LockMode = options.mode ?? 'exclusive';
@@ -49,7 +49,7 @@ export class FakeLockManager implements Pick<LockManager, 'request' | 'query'> {
       return this.grantLock(name, mode, callback);
     }
 
-    return new Promise((resolve, reject) => {
+    return new Promise<T>((resolve, reject) => {
       const queue = this.queues.get(name) ?? [];
       const entry: QueuedRequest = {
         name,
@@ -94,11 +94,11 @@ export class FakeLockManager implements Pick<LockManager, 'request' | 'query'> {
     return { held, pending };
   }
 
-  private grantLock(
+  private grantLock<T>(
     name: string,
     mode: LockMode,
-    callback: LockGrantedCallback
-  ): Promise<any> {
+    callback: LockGrantedCallback<T>
+  ): Promise<T> {
     const lock: Lock = { name, mode };
     this.held.set(name, { name, mode });
 

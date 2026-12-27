@@ -20,7 +20,7 @@ describe('TabCronCrypto', () => {
 
     expect(saltA).toBeInstanceOf(Uint8Array);
     expect(saltA.byteLength).toBe(16);
-    expect(Buffer.from(saltA).equals(Buffer.from(saltB))).toBe(false);
+    expect(Array.from(saltA)).not.toEqual(Array.from(saltB));
   });
 
   it('derives a compatible AES-GCM key from identical passphrase and salt', async () => {
@@ -76,8 +76,10 @@ describe('TabCronCrypto', () => {
     const blobA = await cryptoHelper.encryptJSON(key, data);
     const blobB = await cryptoHelper.encryptJSON(key, data);
 
-    expect(Buffer.from(blobA.iv).equals(Buffer.from(blobB.iv))).toBe(false);
-    expect(Buffer.from(blobA.ciphertext).equals(Buffer.from(blobB.ciphertext))).toBe(false);
+    expect(Array.from(blobA.iv)).not.toEqual(Array.from(blobB.iv));
+    expect(Array.from(new Uint8Array(blobA.ciphertext))).not.toEqual(
+      Array.from(new Uint8Array(blobB.ciphertext))
+    );
   });
 
   it('rejects decryption when using the wrong key', async () => {
