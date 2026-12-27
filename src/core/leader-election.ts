@@ -1,0 +1,150 @@
+import type { LeaderElectionOptions } from '../types';
+
+export type LockManagerLike = Pick<LockManager, 'request' | 'query'>;
+
+function resolveLockManager(override?: LockManagerLike, hasOverride = false): LockManagerLike | undefined {
+  if (hasOverride) {
+    return override;
+  }
+  if (typeof navigator !== 'undefined' && 'locks' in navigator && navigator.locks) {
+    return navigator.locks;
+  }
+  return undefined;
+}
+
+export class LeaderElection {
+  private readonly lockName: string;
+  private readonly lockManager?: LockManagerLike;
+  private readonly hasLockManagerOverride: boolean;
+  private readonly onBecomeLeader: LeaderElectionOptions['onBecomeLeader'];
+  private readonly onLoseLeader?: LeaderElectionOptions['onLoseLeader'];
+
+  private abortController: AbortController | null = null;
+  private leaderStatus = false;
+
+  constructor(options: LeaderElectionOptions) {
+    const namespace = options.namespace ?? 'default';
+    this.lockName = `tabcron:leader:${namespace}`;
+    this.lockManager = options.lockManager;
+    this.hasLockManagerOverride = 'lockManager' in options;
+    this.onBecomeLeader = options.onBecomeLeader;
+    this.onLoseLeader = options.onLoseLeader;
+  }
+
+  public get isLeader(): boolean {
+    return this.leaderStatus;
+  }
+
+  /**
+   * Checks whether the Web Locks API is available in the current runtime.
+   */
+  public static isSupported(...args: [lockManager?: LockManagerLike]): boolean {
+    const manager = resolveLockManager(args[0], args.length > 0);
+    return typeof manager?.request === 'function';
+  }
+
+  /**
+   * Enters the origin-wide leader election queue.
+   * Resolves once leadership is voluntarily released or aborted via `stop()`.
+   */
+  public start(): Promise<void> {
+    const manager = resolveLockManager(this.lockManager, this.hasLockManagerOverride);
+    if (!manager || typeof manager.request !== 'function') {
+      return Promise.reject(
+        new Error('TabCron: Web Locks API (navigator.locks) is not supported in this environment.')
+      );
+    }
+
+    if (this.abortController) {
+      return Promise.resolve();
+    }
+
+    const controller = new AbortController();
+    this.abortController = controller;
+    const { signal } = controller;
+
+    return manager
+      .request(this.lockName, { mode: 'exclusive', signal }, async () => {
+        this.leaderStatus = true;
+        try {
+          await new Promise<void>((resolve) => {
+            const onAbort = () => resolve();
+            signal.addEventListener('abort', onAbort, { once: true });
+
+            Promise.resolve()
+              .then(() => this.onBecomeLeader(signal))
+              .catch((err) => {
+                console.error('TabCron: Leader execution failed, releasing lock.', err);
+                controller.abort();
+                resolve();
+              });
+          });
+        } finally {
+          this.leaderStatus = false;
+          this.onLoseLeader?.();
+        }
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        throw err;
+      })
+      .finally(() => {
+        this.leaderStatus = false;
+        this.abortController = null;
+      });
+  }
+
+  /**
+   * Releases leadership (if held) or withdraws from the waiting queue.
+   */
+  public stop(): void {
+    this.abortController?.abort();
+  }
+
+  /**
+   * Acquires a non-blocking exclusive per-job lock.
+   * Returns `{ executed: false }` if another tab/worker is already running this job.
+   */
+  public static async withJobLock<T>(
+    jobId: string,
+    fn: () => Promise<T>,
+    lockManager?: LockManagerLike
+  ): Promise<{ executed: true; value: T } | { executed: false }> {
+    const manager = resolveLockManager(lockManager, lockManager !== undefined);
+    if (!manager || typeof manager.request !== 'function') {
+      throw new Error('TabCron: Web Locks API is not supported in this environment.');
+    }
+
+    const result = await manager.request(
+      `tabcron:job:${jobId}`,
+      { mode: 'exclusive', ifAvailable: true },
+      async (lock) => {
+        if (!lock) {
+          return { executed: false as const };
+        }
+        const value = await fn();
+        return { executed: true as const, value };
+      }
+    );
+
+    return result;
+  }
+
+  /**
+   * Checks whether a specific job currently has an active lock held anywhere on this origin.
+   * Useful for crash-recovery sweeps on leader promotion.
+   */
+  public static async isJobLocked(
+    jobId: string,
+    lockManager?: LockManagerLike
+  ): Promise<boolean> {
+    const manager = resolveLockManager(lockManager, lockManager !== undefined);
+    if (!manager || typeof manager.query !== 'function') return false;
+
+    const snapshot = await manager.query();
+    const target = `tabcron:job:${jobId}`;
+    return snapshot.held?.some((lock) => lock.name === target) ?? false;
+  }
+}
