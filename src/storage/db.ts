@@ -1,0 +1,215 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import type {
+  CheckpointRecord,
+  JobRunRecord,
+  JobStatus,
+  StoredJobRecord,
+} from '../types';
+
+export const DEFAULT_DB_NAME = 'tabcron_db_v1';
+const DB_VERSION = 1;
+
+interface TabCronDBSchema extends DBSchema {
+  jobs: {
+    key: string;
+    value: StoredJobRecord;
+    indexes: {
+      nextRunAt: number;
+      status: JobStatus;
+    };
+  };
+  runs: {
+    key: string;
+    value: JobRunRecord;
+    indexes: {
+      jobId: string;
+      startedAt: number;
+    };
+  };
+  checkpoints: {
+    key: string;
+    value: CheckpointRecord;
+    indexes: {
+      updatedAt: number;
+    };
+  };
+  keys: {
+    key: string;
+    value: CryptoKey;
+  };
+}
+
+export interface PruneRunsOptions {
+  maxRunsPerJob?: number;
+  olderThanTimestamp?: number;
+}
+
+export class TabCronStorage {
+  private readonly dbName: string;
+  private dbPromise: Promise<IDBPDatabase<TabCronDBSchema>> | null = null;
+
+  constructor(dbName = DEFAULT_DB_NAME) {
+    this.dbName = dbName;
+  }
+
+  private async getDb(): Promise<IDBPDatabase<TabCronDBSchema>> {
+    if (!this.dbPromise) {
+      this.dbPromise = openDB<TabCronDBSchema>(this.dbName, DB_VERSION, {
+        upgrade(db) {
+          if (!db.objectStoreNames.contains('jobs')) {
+            const jobStore = db.createObjectStore('jobs', { keyPath: 'id' });
+            jobStore.createIndex('nextRunAt', 'nextRunAt');
+            jobStore.createIndex('status', 'status');
+          }
+          if (!db.objectStoreNames.contains('runs')) {
+            const runStore = db.createObjectStore('runs', { keyPath: 'runId' });
+            runStore.createIndex('jobId', 'jobId');
+            runStore.createIndex('startedAt', 'startedAt');
+          }
+          if (!db.objectStoreNames.contains('checkpoints')) {
+            const cpStore = db.createObjectStore('checkpoints', { keyPath: 'jobId' });
+            cpStore.createIndex('updatedAt', 'updatedAt');
+          }
+          if (!db.objectStoreNames.contains('keys')) {
+            db.createObjectStore('keys');
+          }
+        },
+        blocking: () => {
+          // Close stale connection if another tab initiates a schema upgrade.
+          void this.close();
+        },
+        terminated: () => {
+          this.dbPromise = null;
+        },
+      }).catch((err) => {
+        this.dbPromise = null;
+        throw err;
+      });
+    }
+    return this.dbPromise;
+  }
+
+  // --- Jobs ---
+
+  public async putJob(job: StoredJobRecord): Promise<void> {
+    const db = await this.getDb();
+    await db.put('jobs', job);
+  }
+
+  public async getJob(id: string): Promise<StoredJobRecord | undefined> {
+    const db = await this.getDb();
+    return db.get('jobs', id);
+  }
+
+  public async getAllJobs(): Promise<StoredJobRecord[]> {
+    const db = await this.getDb();
+    return db.getAll('jobs');
+  }
+
+  public async getJobsByStatus(status: JobStatus): Promise<StoredJobRecord[]> {
+    const db = await this.getDb();
+    return db.getAllFromIndex('jobs', 'status', status);
+  }
+
+  public async getDueJobs(now: number): Promise<StoredJobRecord[]> {
+    const db = await this.getDb();
+    const candidates = await db.getAllFromIndex(
+      'jobs',
+      'nextRunAt',
+      IDBKeyRange.upperBound(now)
+    );
+    return candidates
+      .filter((job) => job.status === 'active')
+      .sort((a, b) => a.nextRunAt - b.nextRunAt);
+  }
+
+  public async deleteJob(id: string): Promise<void> {
+    const db = await this.getDb();
+    const tx = db.transaction(['jobs', 'checkpoints'], 'readwrite');
+    await Promise.all([
+      tx.objectStore('jobs').delete(id),
+      tx.objectStore('checkpoints').delete(id),
+      tx.done,
+    ]);
+  }
+
+  // --- Runs ---
+
+  public async putRun(run: JobRunRecord): Promise<void> {
+    const db = await this.getDb();
+    await db.put('runs', run);
+  }
+
+  public async getRunsForJob(jobId: string, limit?: number): Promise<JobRunRecord[]> {
+    const db = await this.getDb();
+    const runs = await db.getAllFromIndex('runs', 'jobId', jobId);
+    runs.sort((a, b) => b.startedAt - a.startedAt);
+    return limit !== undefined ? runs.slice(0, limit) : runs;
+  }
+
+  public async pruneRuns(jobId: string, options: PruneRunsOptions): Promise<number> {
+    const db = await this.getDb();
+    const runs = await db.getAllFromIndex('runs', 'jobId', jobId);
+    runs.sort((a, b) => b.startedAt - a.startedAt);
+
+    const toDelete = new Set<string>();
+    if (options.maxRunsPerJob !== undefined && runs.length > options.maxRunsPerJob) {
+      for (const run of runs.slice(options.maxRunsPerJob)) {
+        toDelete.add(run.runId);
+      }
+    }
+    if (options.olderThanTimestamp !== undefined) {
+      for (const run of runs) {
+        if (run.startedAt < options.olderThanTimestamp) {
+          toDelete.add(run.runId);
+        }
+      }
+    }
+
+    if (toDelete.size === 0) return 0;
+
+    const tx = db.transaction('runs', 'readwrite');
+    for (const runId of toDelete) {
+      void tx.store.delete(runId);
+    }
+    await tx.done;
+    return toDelete.size;
+  }
+
+  // --- Checkpoints ---
+
+  public async putCheckpoint(checkpoint: CheckpointRecord): Promise<void> {
+    const db = await this.getDb();
+    await db.put('checkpoints', checkpoint);
+  }
+
+  public async getCheckpoint(jobId: string): Promise<CheckpointRecord | undefined> {
+    const db = await this.getDb();
+    return db.get('checkpoints', jobId);
+  }
+
+  public async deleteCheckpoint(jobId: string): Promise<void> {
+    const db = await this.getDb();
+    await db.delete('checkpoints', jobId);
+  }
+
+  // --- Encryption Keys ---
+
+  public async putKey(id: string, key: CryptoKey): Promise<void> {
+    const db = await this.getDb();
+    await db.put('keys', key, id);
+  }
+
+  public async getKey(id: string): Promise<CryptoKey | undefined> {
+    const db = await this.getDb();
+    return db.get('keys', id);
+  }
+
+  public async close(): Promise<void> {
+    const pending = this.dbPromise;
+    this.dbPromise = null;
+    if (!pending) return;
+    const db = await pending.catch(() => null);
+    db?.close();
+  }
+}
