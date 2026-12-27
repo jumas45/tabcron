@@ -1,0 +1,42 @@
+{
+  "name": "tabcron",
+  "version": "0.1.0",
+  "description": "Zero-backend, client-side browser task scheduler and resumable background agent loop library using TypeScript, Web Workers, IndexedDB, Web Locks API, and Web Crypto API (AES-GCM).",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./worker": {
+      "types": "./dist/worker/scheduler-worker.d.ts",
+      "import": "./dist/worker/scheduler-worker.js",
+      "require": "./dist/worker/scheduler-worker.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "cron-schedule": "^8.0.1",
+    "idb": "^8.0.3"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "^6.0.0",
+    "tsup": "^8.3.0",
+    "typescript": "^5.7.0",
+    "vitest": "^2.1.0"
+  }
+}

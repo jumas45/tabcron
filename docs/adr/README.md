@@ -1,0 +1,12 @@
+# Architecture Decision Records
+
+This directory tracks significant or hard-to-reverse architectural decisions for TabCron.
+
+To add a new ADR, copy [`0000-template.md`](./0000-template.md) to the next numbered file, set `Status: Accepted`, and add a row to the table below.
+
+| ADR | Title | Status | Date |
+| :--- | :--- | :--- | :--- |
+| [0001](./0001-runtime-dependencies-cron-schedule-and-idb.md) | Use `cron-schedule` and `idb` as Lightweight Runtime Dependencies | Accepted | 2026-12-27 |
+| [0002](./0002-cross-tab-leader-election-via-web-locks.md) | Cross-Tab Leader Election and Per-Job Locking via Web Locks API | Accepted | 2026-12-27 |
+| [0003](./0003-aes-gcm-encryption-and-non-extractable-key-storage.md) | AES-256-GCM Payload & Checkpoint Encryption with Non-Extractable IndexedDB Keys | Accepted | 2026-12-27 |
+| [0004](./0004-worker-execution-and-crash-recovery-model.md) | Dedicated Web Worker Tick Loop, Misfire Policies, and Crash-Recovery Sweeps | Accepted | 2026-12-27 |
