@@ -20,11 +20,15 @@ export interface SchedulerEngineOptions {
   lockManager?: LockManagerLike;
   cryptoKey?: CryptoKey;
   now?: () => number;
+  random?: () => number;
   tickIntervalMs?: number;
+  maxConcurrentJobs?: number;
   misfireGraceMs?: number;
   maxCatchUpRuns?: number;
   maxRunsPerJob?: number;
   runRetentionMs?: number;
+  maxRetryDelayMs?: number;
+  retryJitterRatio?: number;
 }
 
 type EventListener = (event: TabCronEvent) => void;
@@ -32,7 +36,9 @@ type EventListener = (event: TabCronEvent) => void;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_RETRY_DELAY_MS = 5_000;
+const DEFAULT_MAX_RETRY_DELAY_MS = 60_000;
 const DEFAULT_TICK_INTERVAL_MS = 1_000;
+const DEFAULT_MAX_CONCURRENT_JOBS = 4;
 const DEFAULT_MAX_RUNS_PER_JOB = 100;
 
 function generateRunId(): string {
@@ -42,6 +48,25 @@ function generateRunId(): string {
   return `run_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  if (items.length === 0) return;
+  const concurrency = Math.max(1, Math.min(limit, items.length));
+  let cursor = 0;
+
+  const lanes = Array.from({ length: concurrency }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      await worker(items[idx]!);
+    }
+  });
+
+  await Promise.all(lanes);
+}
+
 export class SchedulerEngine {
   private readonly namespace: string;
   private readonly storage: TabCronStorage;
@@ -49,11 +74,15 @@ export class SchedulerEngine {
   private readonly hasLockManagerOverride: boolean;
   private readonly cryptoHelper = new TabCronCrypto();
   private readonly now: () => number;
+  private readonly random: () => number;
   private readonly tickIntervalMs: number;
+  private readonly maxConcurrentJobs: number;
   private readonly misfireGraceMs: number;
   private readonly maxCatchUpRuns: number;
   private readonly maxRunsPerJob: number;
   private readonly runRetentionMs?: number;
+  private readonly maxRetryDelayMs: number;
+  private readonly retryJitterRatio: number;
 
   private readonly handlers = new Map<string, JobHandler<any, any>>();
   private readonly listeners = new Set<EventListener>();
@@ -62,6 +91,7 @@ export class SchedulerEngine {
   private providedCryptoKey?: CryptoKey;
   private cachedCryptoKey?: CryptoKey;
   private channel: BroadcastChannel | null = null;
+  private disposed = false;
   private election: LeaderElection | null = null;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private ticking = false;
@@ -74,15 +104,20 @@ export class SchedulerEngine {
     this.hasLockManagerOverride = 'lockManager' in options;
     this.providedCryptoKey = options.cryptoKey;
     this.now = options.now ?? (() => Date.now());
+    this.random = options.random ?? (() => Math.random());
     this.tickIntervalMs = options.tickIntervalMs ?? DEFAULT_TICK_INTERVAL_MS;
+    this.maxConcurrentJobs = Math.max(
+      1,
+      options.maxConcurrentJobs ?? DEFAULT_MAX_CONCURRENT_JOBS
+    );
     this.misfireGraceMs = options.misfireGraceMs ?? 1_000;
     this.maxCatchUpRuns = options.maxCatchUpRuns ?? 10;
     this.maxRunsPerJob = options.maxRunsPerJob ?? DEFAULT_MAX_RUNS_PER_JOB;
     this.runRetentionMs = options.runRetentionMs;
+    this.maxRetryDelayMs = Math.max(1, options.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS);
+    this.retryJitterRatio = Math.min(1, Math.max(0, options.retryJitterRatio ?? 0));
 
-    if (typeof BroadcastChannel !== 'undefined') {
-      this.channel = new BroadcastChannel(`tabcron:events:${this.namespace}`);
-    }
+    this.ensureChannel();
   }
 
   public get isLeader(): boolean {
@@ -108,9 +143,14 @@ export class SchedulerEngine {
   }
 
   public start(): Promise<void> {
+    if (this.disposed) {
+      return Promise.reject(new Error('TabCron: Cannot start a disposed SchedulerEngine.'));
+    }
     if (this.election) {
       return Promise.resolve();
     }
+
+    this.ensureChannel();
 
     const electionOptions = {
       namespace: this.namespace,
@@ -151,12 +191,25 @@ export class SchedulerEngine {
     });
   }
 
+  /**
+   * Stops leadership contention, clears timers, and aborts active runs while keeping
+   * the instance and its BroadcastChannel reusable for a subsequent `start()`.
+   */
   public async stop(): Promise<void> {
     this.stopTickLoop();
     this.abortActiveRuns();
     this.election?.stop();
     this.election = null;
     this.leaderAbortSignal = null;
+  }
+
+  /**
+   * Permanently tears down the scheduler engine, closing its BroadcastChannel and listeners.
+   */
+  public async dispose(): Promise<void> {
+    this.disposed = true;
+    await this.stop();
+    this.listeners.clear();
     if (this.channel) {
       this.channel.close();
       this.channel = null;
@@ -261,7 +314,7 @@ export class SchedulerEngine {
   }
 
   /**
-   * Crash-recovery sweep: resets `running` jobs whose Web Lock is no longer held.
+   * Crash-recovery sweep: resets `running` jobs whose namespaced Web Lock is no longer held.
    */
   public async recoverOrphanedJobs(): Promise<string[]> {
     const runningJobs = await this.storage.getJobsByStatus('running');
@@ -271,7 +324,8 @@ export class SchedulerEngine {
     for (const job of runningJobs) {
       const stillLocked = await LeaderElection.isJobLocked(
         job.id,
-        this.hasLockManagerOverride ? this.lockManager : undefined
+        this.hasLockManagerOverride ? this.lockManager : undefined,
+        this.namespace
       );
       if (stillLocked) {
         continue;
@@ -308,7 +362,8 @@ export class SchedulerEngine {
   }
 
   /**
-   * Evaluates wall-clock due jobs and dispatches them according to misfire rules.
+   * Evaluates wall-clock due jobs and dispatches them concurrently up to `maxConcurrentJobs`
+   * according to each job's misfire policy.
    */
   public async tick(): Promise<void> {
     if (this.ticking) return;
@@ -317,8 +372,8 @@ export class SchedulerEngine {
       const now = this.now();
       const dueJobs = await this.storage.getDueJobs(now);
 
-      for (const job of dueJobs) {
-        if (this.leaderAbortSignal?.aborted) break;
+      await runWithConcurrency(dueJobs, this.maxConcurrentJobs, async (job) => {
+        if (this.leaderAbortSignal?.aborted) return;
 
         const plan = evaluateDueSchedule(
           job.schedule,
@@ -329,13 +384,16 @@ export class SchedulerEngine {
         );
 
         if (plan.runsToExecute === 0) {
-          job.nextRunAt = plan.nextRunAt;
-          job.updatedAt = now;
-          await this.storage.putJob(job);
-          continue;
+          const latest = await this.storage.getJob(job.id);
+          if (!latest || latest.status !== 'active') return;
+          latest.nextRunAt = plan.nextRunAt;
+          latest.updatedAt = now;
+          await this.storage.putJob(latest);
+          return;
         }
 
         for (let i = 0; i < plan.runsToExecute; i++) {
+          if (this.leaderAbortSignal?.aborted) break;
           const latest = await this.storage.getJob(job.id);
           if (!latest || latest.status !== 'active') break;
           await this.executeJob(latest, {
@@ -343,7 +401,7 @@ export class SchedulerEngine {
             nextRunAtAfterSuccess: plan.nextRunAt,
           });
         }
-      }
+      });
     } finally {
       this.ticking = false;
     }
@@ -353,11 +411,6 @@ export class SchedulerEngine {
     job: StoredJobRecord,
     opts: { isManual: boolean; nextRunAtAfterSuccess: number }
   ): Promise<void> {
-    const handler = this.handlers.get(job.handler);
-    if (!handler) {
-      throw new Error(`TabCron: No handler registered for "${job.handler}".`);
-    }
-
     const previousStatus = job.status;
     const lockResult = await LeaderElection.withJobLock(
       job.id,
@@ -378,68 +431,91 @@ export class SchedulerEngine {
           timestamp: startedAt,
         });
 
-        let payload: unknown = job.payload;
-        if (isEncryptedBlob(job.payload)) {
-          const key = await this.getOrCreateCryptoKey();
-          payload = await this.cryptoHelper.decryptJSON(key, job.payload);
-        }
-
         const controller = new AbortController();
         this.activeControllers.add(controller);
 
         let timedOut = false;
-        const timeoutHandle = setTimeout(() => {
-          timedOut = true;
-          controller.abort(new Error(`Job "${job.id}" timed out after ${job.timeoutMs}ms`));
-        }, job.timeoutMs);
+        let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutHandle = setTimeout(() => {
+            timedOut = true;
+            const timeoutError = new Error(
+              `Job "${job.id}" timed out after ${job.timeoutMs}ms`
+            );
+            controller.abort(timeoutError);
+            reject(timeoutError);
+          }, job.timeoutMs);
+        });
 
         const onLeaderAbort = () => controller.abort(new Error('Leadership lost'));
         this.leaderAbortSignal?.addEventListener('abort', onLeaderAbort, { once: true });
 
-        const ctx: JobContext = {
-          jobId: job.id,
-          runId,
-          attempt,
-          signal: controller.signal,
-          payload,
-          getCheckpoint: async <TState = unknown>(): Promise<TState | null> => {
-            const cp = await this.storage.getCheckpoint(job.id);
-            if (!cp) return null;
-            if (cp.encrypted && isEncryptedBlob(cp.state)) {
-              const key = await this.getOrCreateCryptoKey();
-              return this.cryptoHelper.decryptJSON<TState>(key, cp.state as EncryptedBlob);
-            }
-            return cp.state as TState;
-          },
-          saveCheckpoint: async <TState = unknown>(state: TState): Promise<void> => {
-            const encrypted = Boolean(job.encryptCheckpoints);
-            let storedState: unknown = state;
-            if (encrypted) {
-              const key = await this.getOrCreateCryptoKey();
-              storedState = await this.cryptoHelper.encryptJSON(key, state);
-            }
-            await this.storage.putCheckpoint({
-              jobId: job.id,
-              updatedAt: this.now(),
-              encrypted,
-              state: storedState,
-            });
-          },
-          clearCheckpoint: async (): Promise<void> => {
-            await this.storage.deleteCheckpoint(job.id);
-          },
-        };
-
         try {
-          await handler(ctx);
-          const finishedAt = this.now();
+          const handler = this.handlers.get(job.handler);
+          if (!handler) {
+            throw new Error(`TabCron: No handler registered for "${job.handler}".`);
+          }
 
-          job.status = opts.isManual && previousStatus === 'paused' ? 'paused' : 'active';
-          job.lastRunAt = finishedAt;
-          job.consecutiveFailures = 0;
-          job.nextRunAt = opts.nextRunAtAfterSuccess;
-          job.updatedAt = finishedAt;
-          await this.storage.putJob(job);
+          let payload: unknown = job.payload;
+          if (isEncryptedBlob(job.payload)) {
+            const key = await this.getOrCreateCryptoKey();
+            payload = await this.cryptoHelper.decryptJSON(key, job.payload);
+          }
+
+          const ctx: JobContext = {
+            jobId: job.id,
+            runId,
+            attempt,
+            signal: controller.signal,
+            payload,
+            getCheckpoint: async <TState = unknown>(): Promise<TState | null> => {
+              const cp = await this.storage.getCheckpoint(job.id);
+              if (!cp) return null;
+              if (cp.encrypted && isEncryptedBlob(cp.state)) {
+                const key = await this.getOrCreateCryptoKey();
+                return this.cryptoHelper.decryptJSON<TState>(key, cp.state as EncryptedBlob);
+              }
+              return cp.state as TState;
+            },
+            saveCheckpoint: async <TState = unknown>(state: TState): Promise<void> => {
+              const encrypted = Boolean(job.encryptCheckpoints);
+              let storedState: unknown = state;
+              if (encrypted) {
+                const key = await this.getOrCreateCryptoKey();
+                storedState = await this.cryptoHelper.encryptJSON(key, state);
+              }
+              await this.storage.putCheckpoint({
+                jobId: job.id,
+                updatedAt: this.now(),
+                encrypted,
+                state: storedState,
+              });
+            },
+            clearCheckpoint: async (): Promise<void> => {
+              await this.storage.deleteCheckpoint(job.id);
+            },
+          };
+
+          await Promise.race([Promise.resolve().then(() => handler(ctx)), timeoutPromise]);
+
+          const finishedAt = this.now();
+          const current = await this.storage.getJob(job.id);
+          if (!current) {
+            // Job was deleted while executing: do not resurrect it or leave orphan runs.
+            return;
+          }
+
+          const pausedDuringRun = current.status === 'paused';
+          current.status =
+            pausedDuringRun || (opts.isManual && previousStatus === 'paused')
+              ? 'paused'
+              : 'active';
+          current.lastRunAt = finishedAt;
+          current.consecutiveFailures = 0;
+          current.nextRunAt = opts.nextRunAtAfterSuccess;
+          current.updatedAt = finishedAt;
+          await this.storage.putJob(current);
 
           await this.storage.putRun({
             runId,
@@ -468,23 +544,34 @@ export class SchedulerEngine {
               ? 'aborted'
               : 'error';
 
-          const failures = (job.consecutiveFailures ?? 0) + 1;
-          const willRetry = failures <= job.maxRetries;
-
-          job.consecutiveFailures = failures;
-          job.lastRunAt = finishedAt;
-          job.updatedAt = finishedAt;
-
-          if (willRetry) {
-            const baseDelay = job.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
-            const backoffMs = baseDelay * 2 ** (failures - 1);
-            job.status = opts.isManual && previousStatus === 'paused' ? 'paused' : 'active';
-            job.nextRunAt = finishedAt + backoffMs;
-          } else {
-            job.status = 'failed';
+          const current = await this.storage.getJob(job.id);
+          if (!current) {
+            return;
           }
 
-          await this.storage.putJob(job);
+          const failures = (current.consecutiveFailures ?? 0) + 1;
+          const willRetry = failures <= current.maxRetries;
+          const pausedDuringRun = current.status === 'paused';
+
+          current.consecutiveFailures = failures;
+          current.lastRunAt = finishedAt;
+          current.updatedAt = finishedAt;
+
+          if (willRetry) {
+            const backoffMs = this.computeRetryDelayMs(
+              current.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS,
+              failures
+            );
+            current.status =
+              pausedDuringRun || (opts.isManual && previousStatus === 'paused')
+                ? 'paused'
+                : 'active';
+            current.nextRunAt = finishedAt + backoffMs;
+          } else {
+            current.status = pausedDuringRun ? 'paused' : 'failed';
+          }
+
+          await this.storage.putJob(current);
           await this.storage.putRun({
             runId,
             jobId: job.id,
@@ -507,17 +594,30 @@ export class SchedulerEngine {
             timestamp: finishedAt,
           });
         } finally {
-          clearTimeout(timeoutHandle);
+          if (timeoutHandle !== undefined) {
+            clearTimeout(timeoutHandle);
+          }
           this.leaderAbortSignal?.removeEventListener('abort', onLeaderAbort);
           this.activeControllers.delete(controller);
         }
       },
-      this.hasLockManagerOverride ? this.lockManager : undefined
+      this.hasLockManagerOverride ? this.lockManager : undefined,
+      this.namespace
     );
 
     if (!lockResult.executed) {
       return;
     }
+  }
+
+  private computeRetryDelayMs(baseDelayMs: number, failureCount: number): number {
+    const exponential = baseDelayMs * 2 ** (failureCount - 1);
+    const capped = Math.min(exponential, this.maxRetryDelayMs);
+    if (this.retryJitterRatio === 0) {
+      return capped;
+    }
+    const jitterMultiplier = 1 + (this.random() * 2 - 1) * this.retryJitterRatio;
+    return Math.max(0, Math.round(capped * jitterMultiplier));
   }
 
   private async getOrCreateCryptoKey(): Promise<CryptoKey> {
@@ -527,16 +627,26 @@ export class SchedulerEngine {
     if (this.cachedCryptoKey) {
       return this.cachedCryptoKey;
     }
+
     const keyId = `tabcron:key:${this.namespace}`;
-    const existing = await this.storage.getKey(keyId);
-    if (existing) {
-      this.cachedCryptoKey = existing;
-      return existing;
-    }
-    const generated = await TabCronCrypto.generateKey();
-    await this.storage.putKey(keyId, generated);
-    this.cachedCryptoKey = generated;
-    return generated;
+    return LeaderElection.withExclusiveLock(
+      `tabcron:keyinit:${this.namespace}`,
+      async () => {
+        if (this.cachedCryptoKey) {
+          return this.cachedCryptoKey;
+        }
+        const existing = await this.storage.getKey(keyId);
+        if (existing) {
+          this.cachedCryptoKey = existing;
+          return existing;
+        }
+        const generated = await TabCronCrypto.generateKey();
+        await this.storage.putKey(keyId, generated);
+        this.cachedCryptoKey = generated;
+        return generated;
+      },
+      this.hasLockManagerOverride ? this.lockManager : undefined
+    );
   }
 
   private async pruneJobRuns(jobId: string, now: number): Promise<void> {
@@ -545,6 +655,12 @@ export class SchedulerEngine {
       olderThanTimestamp:
         this.runRetentionMs !== undefined ? now - this.runRetentionMs : undefined,
     });
+  }
+
+  private ensureChannel(): void {
+    if (!this.channel && !this.disposed && typeof BroadcastChannel !== 'undefined') {
+      this.channel = new BroadcastChannel(`tabcron:events:${this.namespace}`);
+    }
   }
 
   private stopTickLoop(): void {

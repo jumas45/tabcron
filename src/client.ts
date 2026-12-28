@@ -175,7 +175,7 @@ export class TabCronClient {
 
     this.unsubscribeDirectEvents?.();
     this.listeners.clear();
-    await this.engine!.stop();
+    await this.engine!.dispose();
   }
 
   public addJob<TPayload = unknown>(

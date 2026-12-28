@@ -101,7 +101,7 @@ export function createSchedulerWorkerHost(
     dispose: async () => {
       endpoint.removeEventListener('message', onMessage);
       unsubscribeEvents();
-      await engine.stop();
+      await engine.dispose();
     },
   };
 }

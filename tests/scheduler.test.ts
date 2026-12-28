@@ -9,6 +9,7 @@ import type { TabCronEvent } from '../src/types';
 
 describe('SchedulerEngine', () => {
   let dbName: string;
+  let namespace: string;
   let storage: TabCronStorage;
   let locks: FakeLockManager;
   let currentTime: number;
@@ -16,11 +17,12 @@ describe('SchedulerEngine', () => {
 
   beforeEach(() => {
     dbName = `tabcron_sched_${Math.random().toString(36).slice(2)}`;
+    namespace = `ns-${Math.random().toString(36).slice(2)}`;
     storage = new TabCronStorage(dbName);
     locks = new FakeLockManager();
     currentTime = 1_700_000_000_000;
     engine = new SchedulerEngine({
-      namespace: `ns-${Math.random().toString(36).slice(2)}`,
+      namespace,
       storage,
       lockManager: locks,
       now: () => currentTime,
@@ -30,7 +32,7 @@ describe('SchedulerEngine', () => {
   });
 
   afterEach(async () => {
-    await engine.stop();
+    await engine.dispose();
     await storage.close();
   });
 
@@ -206,7 +208,8 @@ describe('SchedulerEngine', () => {
         new Promise<void>((r) => {
           releaseLock = r;
         }),
-      locks
+      locks,
+      namespace
     );
     await new Promise((r) => setTimeout(r, 10));
 
