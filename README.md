@@ -230,7 +230,25 @@ if (quota && quota.usageRatio > 0.8) {
 | **Concurrency & Isolation** | Bounded `maxConcurrentJobs` pool; missing-handler errors isolated per job; stale-write checks prevent pausing/deleting races and job resurrection. |
 | **Zero-Downtime Crypto** | Versioned `EncryptedBlob.keyId`, atomic `tabcron:keyinit:<ns>` lock, in-worker PBKDF2 unlock (`unlockWithPassphrase`), and `rotateKey()`. |
 | **Backpressure & Resilience** | `Promise.race` timeout preemption, jittered capped backoff, dead-letter callbacks (`onDeadLetter`), and `QuotaExceededError` self-healing. |
-| **Supply Chain & QA** | 2 minimal runtime deps (`cron-schedule`, `idb`), **0 `npm audit` CVEs**, 72 Vitest unit/integration tests, and 18 cross-browser Playwright E2E tests (Chromium, Firefox, WebKit) gated in GitHub Actions CI. |
+| **Supply Chain & QA** | 2 minimal runtime deps (`cron-schedule`, `idb`), **0 `npm audit` CVEs**, 77 Vitest unit/integration tests, and 27 cross-browser Playwright E2E tests (Chromium, Firefox, WebKit) gated in GitHub Actions CI. |
+
+---
+
+## Real-World Agentic AI Use Cases
+
+TabCron includes full architectural guides under [`docs/use-cases/`](./docs/use-cases/README.md) and a live interactive 3-tab **Examples Studio** (`npm run examples:dev`, source in [`examples/`](./examples/)) demonstrating how to ship production browser agents with zero backend cron infrastructure:
+
+| # | Use Case | TabCron Primitives Showcased | Detailed Guide & Live Code |
+| :---: | :--- | :--- | :--- |
+| **01** | **Zero-Backend Enterprise Portal Copilot** | Single-leader Web Locks polling across open intranet tabs, in-worker SSO/PBKDF2 unlock (`unlockWithPassphrase`), encrypted delta cursors, and `BroadcastChannel` standby mirroring. | [Guide](./docs/use-cases/01-enterprise-portal-copilot.md) · [`portal-copilot.ts`](./examples/agents/portal-copilot.ts) |
+| **02** | **Crash-Resilient Deep Research Agent** | 5-stage checkpointed synthesis (`plan → fetch → extract → verify → synthesize`), automatic jittered retry recovery on LLM HTTP `429` bursts, timeout preemption, and `onDeadLetter` escalation. | [Guide](./docs/use-cases/02-resumable-research-agent.md) · [`research-agent.ts`](./examples/agents/research-agent.ts) |
+| **03** | **Local-First Compliance & Second Brain Agent** | On-device PII/credential redaction inside the Dedicated Worker, bounded encrypted memory compaction, live zero-downtime AES-256-GCM key rotation (`rotateKey`), and raw IndexedDB zero-plaintext verification. | [Guide](./docs/use-cases/03-local-first-compliance-brain.md) · [`compliance-brain.ts`](./examples/agents/compliance-brain.ts) |
+
+Run all three live interactive blueprints locally:
+
+```bash
+npm run examples:dev
+```
 
 ---
 
@@ -329,8 +347,11 @@ npm test
 # Run real cross-browser multi-tab E2E failover & encryption tests (Chromium, Firefox, WebKit)
 npm run test:e2e
 
-# Launch the interactive TabCron Console demo locally
+# Launch the interactive TabCron Console demo locally (port 4173)
 npm run demo:dev
+
+# Launch the interactive 3-use-case Agentic AI Examples Studio locally (port 4174)
+npm run examples:dev
 
 # Typecheck & build ESM/CJS/DTS bundles
 npm run typecheck
@@ -341,9 +362,10 @@ npm run build
 
 ## Documentation & Contributing
 
+- [docs/use-cases/README.md](./docs/use-cases/README.md) — Detailed Agentic AI use-case architecture guides (`01`–`03`)
 - [AGENTS.md](./AGENTS.md) — Mandatory red-green-refactor TDD workflow and documentation rules
-- [docs/BUILD.md](./docs/BUILD.md) — Build, test, demo, and release guide
-- [docs/adr/README.md](./docs/adr/README.md) — Architecture Decision Records (`0001`–`0007`)
+- [docs/BUILD.md](./docs/BUILD.md) — Build, test, demo, examples studio, and release guide
+- [docs/adr/README.md](./docs/adr/README.md) — Architecture Decision Records (`0001`–`0008`)
 - [CHANGELOG.md](./CHANGELOG.md) — Keep a Changelog release history
 
 ## License

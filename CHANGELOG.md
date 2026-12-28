@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-27
+
+### Added
+- **Stable v1.0.0 API:** Promoted `tabcron` and `tabcron/worker` public APIs and IndexedDB v3 schema to SemVer `1.0.0` stability (see ADR `0008`).
+- **Agentic AI Use-Case Documentation (`docs/use-cases/`):** Added in-depth architecture guides, security models, and production rollout blueprints for three real-world browser agentic AI patterns:
+  1. [Zero-Backend Enterprise Portal Copilot](./docs/use-cases/01-enterprise-portal-copilot.md)
+  2. [Crash-Resilient Deep Research Agent](./docs/use-cases/02-resumable-research-agent.md)
+  3. [Local-First Compliance & Second Brain Agent](./docs/use-cases/03-local-first-compliance-brain.md)
+- **Live Interactive Agentic AI Examples Studio (`examples/`):** Built a 3-tab browser studio (`npm run examples:dev` / `npm run examples:build`) backed by TDD-tested handler modules (`examples/agents/`) showcasing in-worker SSO passphrase unlock, 5-stage checkpointed research with simulated LLM HTTP 429 retry recovery, local PII/secret redaction with live AES-256-GCM key rotation, raw IndexedDB zero-plaintext inspection, and cross-tab `BroadcastChannel` mirroring.
+- **Expanded Cross-Browser E2E & Unit Test Coverage:** Added `tests/examples-agents.test.ts` (77 total Vitest tests) and `e2e/examples-live.spec.ts` (27 total cross-browser Playwright E2E tests across Chromium, Firefox, and WebKit) and integrated `examples:build` into GitHub Actions CI.
+- **README & ADR Updates:** Added a "Real-World Agentic AI Use Cases" section to `README.md` and recorded ADR `0008`.
+
 ## [0.1.0] - 2026-12-27
 
 ### Added
@@ -34,5 +46,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preempted unresponsive handlers that ignore `AbortSignal` by racing `handler(ctx)` against the timeout via `Promise.race`.
 - Upgraded IndexedDB with a compound `byJobStartedAt` cursor index for bounded newest-first run queries and atomic cascade deletion of runs inside `deleteJob()`.
 
-[Unreleased]: https://github.com/jumas45/tabcron/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/jumas45/tabcron/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/jumas45/tabcron/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/jumas45/tabcron/releases/tag/v0.1.0

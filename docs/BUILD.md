@@ -39,6 +39,20 @@ Build the static production demo bundle into `demo/dist/`:
 npm run demo:build
 ```
 
+## Run Live Agentic AI Examples Studio
+
+Starts the Vite dev server for the interactive 3-use-case Agentic AI Examples Studio (Enterprise Portal Copilot, Crash-Resilient Deep Research Agent, and Local-First Compliance Brain) on `http://127.0.0.1:4174`:
+
+```bash
+npm run examples:dev
+```
+
+Build the static production Examples Studio bundle into `examples/dist/`:
+
+```bash
+npm run examples:build
+```
+
 ## Run Playwright Cross-Browser Multi-Tab E2E Tests
 
 Install browser engines once (if not already present):
@@ -47,13 +61,13 @@ Install browser engines once (if not already present):
 npx playwright install chromium firefox webkit
 ```
 
-Run the 18-test cross-browser suite (Chromium, Firefox, and WebKit) covering Web Locks leader election, leader crash failover, checkpoint resumption, AES-256-GCM at-rest verification, live key rotation, and `BroadcastChannel` event mirroring:
+Run the 27-test cross-browser suite (9 specs × Chromium, Firefox, and WebKit) covering Web Locks leader election, leader crash failover, checkpoint resumption, AES-256-GCM at-rest verification, live key rotation, `BroadcastChannel` event mirroring, and all three live Agentic AI Examples Studio flows:
 
 ```bash
 npm run test:e2e
 ```
 
-Playwright automatically launches the Vite demo server via `playwright.config.ts` and uses `/usr/bin/google-chrome` for the `chromium` project when present (falling back to Playwright's bundled Chromium otherwise).
+Playwright automatically launches both the Vite demo server (`4173`) and Examples Studio server (`4174`) via `playwright.config.ts` and uses `/usr/bin/google-chrome` for the `chromium` project when present (falling back to Playwright's bundled Chromium otherwise).
 
 ## Security Audit
 
@@ -77,7 +91,7 @@ npm run build
 
 ## Release Checklist
 
-1. Ensure `npm audit` (0 vulnerabilities), `npm test`, `npm run test:e2e` (Chromium + Firefox + WebKit), `npm run typecheck`, `npm run build`, and `npm run demo:build` all pass cleanly.
+1. Ensure `npm audit` (0 vulnerabilities), `npm test`, `npm run test:e2e` (Chromium + Firefox + WebKit), `npm run typecheck`, `npm run build`, `npm run demo:build`, and `npm run examples:build` all pass cleanly.
 2. Verify all significant decisions have Accepted ADRs in `docs/adr/` and are listed in `docs/adr/README.md`.
 3. Move entries under `## [Unreleased]` in `CHANGELOG.md` into a new versioned heading with release date.
 4. Bump `version` in `package.json`, tag the release, and publish with `npm publish`.

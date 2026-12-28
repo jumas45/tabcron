@@ -43,6 +43,9 @@ jobs:
       - name: Build demo console bundle
         run: npm run demo:build
 
+      - name: Build Agentic AI Examples Studio bundle
+        run: npm run examples:build
+
       - name: Install Playwright browsers (Chromium, Firefox, WebKit)
         run: npx playwright install --with-deps chromium firefox webkit
 
