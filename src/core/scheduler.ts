@@ -3,6 +3,7 @@ import { LeaderElection, type LockManagerLike } from './leader-election';
 import { computeNextRunAt, evaluateDueSchedule, validateSchedule } from './schedule';
 import { TabCronStorage } from '../storage/db';
 import type {
+  DeadLetterInfo,
   EncryptedBlob,
   JobContext,
   JobDefinition,
@@ -13,6 +14,7 @@ import type {
   RotateKeyOptions,
   StoredJobRecord,
   TabCronEvent,
+  TabCronLogger,
   UnlockPassphraseOptions,
 } from '../types';
 
@@ -21,6 +23,8 @@ export interface SchedulerEngineOptions {
   storage?: TabCronStorage;
   lockManager?: LockManagerLike;
   cryptoKey?: CryptoKey;
+  logger?: TabCronLogger;
+  onDeadLetter?: (info: DeadLetterInfo) => void | Promise<void>;
   now?: () => number;
   random?: () => number;
   tickIntervalMs?: number;
@@ -31,6 +35,7 @@ export interface SchedulerEngineOptions {
   runRetentionMs?: number;
   maxRetryDelayMs?: number;
   retryJitterRatio?: number;
+  quotaPruneBatchSize?: number;
 }
 
 type EventListener = (event: TabCronEvent) => void;
@@ -42,6 +47,21 @@ const DEFAULT_MAX_RETRY_DELAY_MS = 60_000;
 const DEFAULT_TICK_INTERVAL_MS = 1_000;
 const DEFAULT_MAX_CONCURRENT_JOBS = 4;
 const DEFAULT_MAX_RUNS_PER_JOB = 100;
+const DEFAULT_QUOTA_PRUNE_BATCH_SIZE = 50;
+
+function isQuotaExceededError(err: unknown): boolean {
+  if (err instanceof DOMException) {
+    return (
+      err.name === 'QuotaExceededError' ||
+      err.name === 'NS_ERROR_DOM_QUOTA_REACHED'
+    );
+  }
+  if (typeof err === 'object' && err !== null && 'name' in err) {
+    const name = (err as { name: unknown }).name;
+    return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED';
+  }
+  return false;
+}
 
 function generateRunId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -74,6 +94,8 @@ export class SchedulerEngine {
   private readonly storage: TabCronStorage;
   private readonly lockManager?: LockManagerLike;
   private readonly hasLockManagerOverride: boolean;
+  private readonly logger: TabCronLogger;
+  private readonly onDeadLetter?: (info: DeadLetterInfo) => void | Promise<void>;
   private readonly cryptoHelper = new TabCronCrypto();
   private readonly now: () => number;
   private readonly random: () => number;
@@ -85,6 +107,7 @@ export class SchedulerEngine {
   private readonly runRetentionMs?: number;
   private readonly maxRetryDelayMs: number;
   private readonly retryJitterRatio: number;
+  private readonly quotaPruneBatchSize: number;
 
   private readonly handlers = new Map<string, JobHandler<any, any>>();
   private readonly listeners = new Set<EventListener>();
@@ -98,6 +121,7 @@ export class SchedulerEngine {
   private election: LeaderElection | null = null;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private ticking = false;
+  private lastTickAt: number | null = null;
   private leaderAbortSignal: AbortSignal | null = null;
 
   constructor(options: SchedulerEngineOptions = {}) {
@@ -105,6 +129,11 @@ export class SchedulerEngine {
     this.storage = options.storage ?? new TabCronStorage();
     this.lockManager = options.lockManager;
     this.hasLockManagerOverride = 'lockManager' in options;
+    this.logger = options.logger ?? {
+      warn: (msg, ctx) => console.warn(msg, ctx ?? ''),
+      error: (msg, ctx) => console.error(msg, ctx ?? ''),
+    };
+    this.onDeadLetter = options.onDeadLetter;
     this.providedCryptoKey = options.cryptoKey;
     if (options.cryptoKey) {
       this.keyring.set('default', options.cryptoKey);
@@ -123,6 +152,10 @@ export class SchedulerEngine {
     this.runRetentionMs = options.runRetentionMs;
     this.maxRetryDelayMs = Math.max(1, options.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS);
     this.retryJitterRatio = Math.min(1, Math.max(0, options.retryJitterRatio ?? 0));
+    this.quotaPruneBatchSize = Math.max(
+      1,
+      options.quotaPruneBatchSize ?? DEFAULT_QUOTA_PRUNE_BATCH_SIZE
+    );
 
     this.ensureChannel();
   }
@@ -161,6 +194,7 @@ export class SchedulerEngine {
 
     const electionOptions = {
       namespace: this.namespace,
+      logger: this.logger,
       ...(this.hasLockManagerOverride ? { lockManager: this.lockManager } : {}),
       onBecomeLeader: async (signal: AbortSignal) => {
         this.leaderAbortSignal = signal;
@@ -469,6 +503,19 @@ export class SchedulerEngine {
     this.ticking = true;
     try {
       const now = this.now();
+      if (this.lastTickAt !== null) {
+        const driftMs = now - this.lastTickAt;
+        if (driftMs > this.tickIntervalMs * 5) {
+          this.emit({
+            type: 'scheduler:woke',
+            namespace: this.namespace,
+            driftMs,
+            timestamp: now,
+          });
+        }
+      }
+      this.lastTickAt = now;
+
       const dueJobs = await this.storage.getDueJobs(now);
 
       await runWithConcurrency(dueJobs, this.maxConcurrentJobs, async (job) => {
@@ -614,16 +661,18 @@ export class SchedulerEngine {
           current.consecutiveFailures = 0;
           current.nextRunAt = opts.nextRunAtAfterSuccess;
           current.updatedAt = finishedAt;
-          await this.storage.putJob(current);
+          await this.withQuotaRecovery(() => this.storage.putJob(current));
 
-          await this.storage.putRun({
-            runId,
-            jobId: job.id,
-            startedAt,
-            finishedAt,
-            status: 'success',
-            attempt,
-          });
+          await this.withQuotaRecovery(() =>
+            this.storage.putRun({
+              runId,
+              jobId: job.id,
+              startedAt,
+              finishedAt,
+              status: 'success',
+              attempt,
+            })
+          );
           await this.pruneJobRuns(job.id, finishedAt);
 
           this.emit({
@@ -670,16 +719,18 @@ export class SchedulerEngine {
             current.status = pausedDuringRun ? 'paused' : 'failed';
           }
 
-          await this.storage.putJob(current);
-          await this.storage.putRun({
-            runId,
-            jobId: job.id,
-            startedAt,
-            finishedAt,
-            status: runStatus,
-            attempt,
-            error: errorMessage,
-          });
+          await this.withQuotaRecovery(() => this.storage.putJob(current));
+          await this.withQuotaRecovery(() =>
+            this.storage.putRun({
+              runId,
+              jobId: job.id,
+              startedAt,
+              finishedAt,
+              status: runStatus,
+              attempt,
+              error: errorMessage,
+            })
+          );
           await this.pruneJobRuns(job.id, finishedAt);
 
           this.emit({
@@ -692,6 +743,31 @@ export class SchedulerEngine {
             willRetry,
             timestamp: finishedAt,
           });
+
+          if (!willRetry) {
+            const deadLetter: DeadLetterInfo = {
+              jobId: job.id,
+              runId,
+              attempts: failures,
+              status: runStatus,
+              error: errorMessage,
+              timestamp: finishedAt,
+            };
+            this.emit({
+              type: 'job:dead_letter',
+              ...deadLetter,
+            });
+            if (this.onDeadLetter) {
+              try {
+                await this.onDeadLetter(deadLetter);
+              } catch (dlqErr) {
+                this.logger.error('TabCron: onDeadLetter callback failed.', {
+                  jobId: job.id,
+                  error: dlqErr instanceof Error ? dlqErr.message : String(dlqErr),
+                });
+              }
+            }
+          }
         } finally {
           if (timeoutHandle !== undefined) {
             clearTimeout(timeoutHandle);
@@ -789,6 +865,28 @@ export class SchedulerEngine {
     );
   }
 
+  private async withQuotaRecovery<T>(write: () => Promise<T>): Promise<T> {
+    try {
+      return await write();
+    } catch (err) {
+      if (!isQuotaExceededError(err)) {
+        throw err;
+      }
+      const prunedRuns = await this.storage.pruneOldestRuns(this.quotaPruneBatchSize);
+      this.logger.warn(
+        'TabCron: QuotaExceededError encountered; pruned oldest run history and retrying write.',
+        { namespace: this.namespace, prunedRuns }
+      );
+      this.emit({
+        type: 'storage:quota_recovered',
+        namespace: this.namespace,
+        prunedRuns,
+        timestamp: this.now(),
+      });
+      return write();
+    }
+  }
+
   private async pruneJobRuns(jobId: string, now: number): Promise<void> {
     await this.storage.pruneRuns(jobId, {
       maxRunsPerJob: this.maxRunsPerJob,
@@ -822,7 +920,10 @@ export class SchedulerEngine {
       try {
         listener(event);
       } catch (err) {
-        console.error('TabCron: Event listener error.', err);
+        this.logger.error('TabCron: Event listener error.', {
+          eventType: event.type,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     }
     try {

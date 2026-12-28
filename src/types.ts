@@ -107,11 +107,35 @@ export interface CheckpointRecord {
   state: unknown | EncryptedBlob;
 }
 
+export interface TabCronLogger {
+  debug?: (message: string, context?: Record<string, unknown>) => void;
+  info?: (message: string, context?: Record<string, unknown>) => void;
+  warn: (message: string, context?: Record<string, unknown>) => void;
+  error: (message: string, context?: Record<string, unknown>) => void;
+}
+
+export interface DeadLetterInfo {
+  jobId: string;
+  runId: string;
+  attempts: number;
+  status: Exclude<JobRunStatus, 'success'>;
+  error: string;
+  timestamp: number;
+}
+
+export interface StorageQuotaEstimate {
+  usage: number;
+  quota: number;
+  usageRatio: number;
+}
+
 export interface LeaderElectionOptions {
   /** Namespace used to scope the origin-wide leader lock. Defaults to "default". */
   namespace?: string;
   /** Optional custom LockManager implementation (useful for testing). */
   lockManager?: Pick<LockManager, 'request' | 'query'>;
+  /** Optional structured logger for internal diagnostics. */
+  logger?: TabCronLogger;
   /** Called immediately after this tab/worker acquires the leader lock. */
   onBecomeLeader: (signal: AbortSignal) => void | Promise<void>;
   /** Called when leadership is released or aborted. */
@@ -121,10 +145,13 @@ export interface LeaderElectionOptions {
 export type TabCronEvent =
   | { type: 'leader:acquired'; namespace: string; timestamp: number }
   | { type: 'leader:lost'; namespace: string; timestamp: number }
+  | { type: 'scheduler:woke'; namespace: string; driftMs: number; timestamp: number }
   | { type: 'job:started'; jobId: string; runId: string; attempt: number; timestamp: number }
   | { type: 'job:completed'; jobId: string; runId: string; attempt: number; durationMs: number; timestamp: number }
   | { type: 'job:failed'; jobId: string; runId: string; attempt: number; status: Exclude<JobRunStatus, 'success'>; error: string; willRetry: boolean; timestamp: number }
+  | { type: 'job:dead_letter'; jobId: string; runId: string; attempts: number; status: Exclude<JobRunStatus, 'success'>; error: string; timestamp: number }
   | { type: 'job:recovered'; jobId: string; timestamp: number }
   | { type: 'job:updated'; jobId: string; status: JobStatus; timestamp: number }
   | { type: 'job:removed'; jobId: string; timestamp: number }
-  | { type: 'crypto:key_rotated'; namespace: string; keyId: string; timestamp: number };
+  | { type: 'crypto:key_rotated'; namespace: string; keyId: string; timestamp: number }
+  | { type: 'storage:quota_recovered'; namespace: string; prunedRuns: number; timestamp: number };

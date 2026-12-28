@@ -1,5 +1,9 @@
 export { TabCronClient } from './client';
-export type { TabCronClientOptions, StoragePersistLike } from './client';
+export type {
+  TabCronClientOptions,
+  StoragePersistLike,
+  StorageEstimateLike,
+} from './client';
 export { SchedulerEngine } from './core/scheduler';
 export type { SchedulerEngineOptions } from './core/scheduler';
 export { LeaderElection } from './core/leader-election';
@@ -27,6 +31,7 @@ export type {
 } from './worker/protocol';
 export type {
   CheckpointRecord,
+  DeadLetterInfo,
   EncryptedBlob,
   JobContext,
   JobDefinition,
@@ -39,7 +44,9 @@ export type {
   LeaderElectionOptions,
   MisfirePolicy,
   RotateKeyOptions,
+  StorageQuotaEstimate,
   StoredJobRecord,
   TabCronEvent,
+  TabCronLogger,
   UnlockPassphraseOptions,
 } from './types';

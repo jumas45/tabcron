@@ -19,6 +19,10 @@ export interface StoragePersistLike {
   persist: () => Promise<boolean>;
 }
 
+export interface StorageEstimateLike {
+  estimate: () => Promise<{ usage?: number; quota?: number }>;
+}
+
 export interface TabCronClientOptions extends SchedulerEngineOptions {
   /**
    * Optional Dedicated Web Worker (or MessagePortLike) running `createSchedulerWorkerHost`.
@@ -41,6 +45,7 @@ export class TabCronClient {
   private readonly worker?: MessagePortLike;
   private readonly engine?: SchedulerEngine;
   private readonly rpcTimeoutMs: number;
+  private readonly logger?: TabCronClientOptions['logger'];
   private readonly listeners = new Set<EventListener>();
   private readonly pending = new Map<number, PendingRpc>();
   private nextRequestId = 1;
@@ -49,6 +54,7 @@ export class TabCronClient {
 
   constructor(options: TabCronClientOptions = {}) {
     this.rpcTimeoutMs = options.rpcTimeoutMs ?? 30_000;
+    this.logger = options.logger;
 
     if (options.worker) {
       this.worker = options.worker;
@@ -103,6 +109,32 @@ export class TabCronClient {
       return await manager.persist();
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * Opt-in helper wrapping `navigator.storage.estimate()` to monitor browser storage quota pressure.
+   */
+  public static async getStorageEstimate(
+    ...args: [storageManager?: StorageEstimateLike]
+  ): Promise<{ usage: number; quota: number; usageRatio: number } | null> {
+    const manager: StorageEstimateLike | undefined =
+      args.length > 0
+        ? args[0]
+        : typeof navigator !== 'undefined' && 'storage' in navigator
+          ? navigator.storage
+          : undefined;
+
+    if (!manager || typeof manager.estimate !== 'function') {
+      return null;
+    }
+
+    try {
+      const { usage = 0, quota = 0 } = await manager.estimate();
+      const usageRatio = quota > 0 ? usage / quota : 0;
+      return { usage, quota, usageRatio };
+    } catch {
+      return null;
     }
   }
 
@@ -283,7 +315,14 @@ export class TabCronClient {
       try {
         listener(event);
       } catch (err) {
-        console.error('TabCronClient: Event subscriber error.', err);
+        if (this.logger) {
+          this.logger.error('TabCronClient: Event subscriber error.', {
+            eventType: event.type,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        } else {
+          console.error('TabCronClient: Event subscriber error.', err);
+        }
       }
     }
   }

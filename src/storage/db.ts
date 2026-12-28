@@ -209,6 +209,28 @@ export class TabCronStorage {
     return toDelete.size;
   }
 
+  /**
+   * Deletes up to `count` oldest run records across all jobs ordered by `startedAt` ascending.
+   * Used for emergency recovery when IndexedDB throws `QuotaExceededError`.
+   */
+  public async pruneOldestRuns(count: number): Promise<number> {
+    if (count <= 0) return 0;
+    const db = await this.getDb();
+    const tx = db.transaction('runs', 'readwrite');
+    const index = tx.store.index('startedAt');
+
+    let deleted = 0;
+    let cursor = await index.openCursor(null, 'next');
+    while (cursor && deleted < count) {
+      await cursor.delete();
+      deleted += 1;
+      cursor = await cursor.continue();
+    }
+
+    await tx.done;
+    return deleted;
+  }
+
   // --- Checkpoints ---
 
   public async putCheckpoint(checkpoint: CheckpointRecord): Promise<void> {

@@ -16,6 +16,7 @@ export class LeaderElection {
   private readonly lockName: string;
   private readonly lockManager?: LockManagerLike;
   private readonly hasLockManagerOverride: boolean;
+  private readonly logger?: LeaderElectionOptions['logger'];
   private readonly onBecomeLeader: LeaderElectionOptions['onBecomeLeader'];
   private readonly onLoseLeader?: LeaderElectionOptions['onLoseLeader'];
 
@@ -27,6 +28,7 @@ export class LeaderElection {
     this.lockName = `tabcron:leader:${namespace}`;
     this.lockManager = options.lockManager;
     this.hasLockManagerOverride = 'lockManager' in options;
+    this.logger = options.logger;
     this.onBecomeLeader = options.onBecomeLeader;
     this.onLoseLeader = options.onLoseLeader;
   }
@@ -74,7 +76,13 @@ export class LeaderElection {
             Promise.resolve()
               .then(() => this.onBecomeLeader(signal))
               .catch((err) => {
-                console.error('TabCron: Leader execution failed, releasing lock.', err);
+                if (this.logger) {
+                  this.logger.error('TabCron: Leader execution failed, releasing lock.', {
+                    error: err instanceof Error ? err.message : String(err),
+                  });
+                } else {
+                  console.error('TabCron: Leader execution failed, releasing lock.', err);
+                }
                 controller.abort();
                 resolve();
               });
