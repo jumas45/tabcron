@@ -58,6 +58,8 @@
     "test:watch": "vitest",
     "demo:dev": "vite --config vite.demo.config.ts --port 4173 --strictPort",
     "demo:build": "vite build --config vite.demo.config.ts",
+    "examples:dev": "vite --config vite.examples.config.ts --port 4174 --strictPort",
+    "examples:build": "vite build --config vite.examples.config.ts",
     "test:e2e": "playwright test"
   },
   "dependencies": {

@@ -131,12 +131,12 @@ describe('Agentic AI example handlers (Portal Copilot, Research Agent, Complianc
   });
 
   it('Research Agent recovers from a simulated LLM 429 rate limit on retry without losing prior stages', async () => {
-    let finalCp: ResearchAgentCheckpoint | null = null;
+    const state: { checkpoint: ResearchAgentCheckpoint | null } = { checkpoint: null };
     engine.registerHandler<ResearchAgentPayload, ResearchAgentCheckpoint>(
       'research-agent',
       async (ctx) => {
         await runResearchAgentStage(ctx);
-        finalCp = await ctx.getCheckpoint();
+        state.checkpoint = (await ctx.getCheckpoint()) ?? null;
       }
     );
 
@@ -157,7 +157,7 @@ describe('Agentic AI example handlers (Portal Copilot, Research Agent, Complianc
     // Stage 1: plan succeeds
     currentTime += 1_000;
     await engine.tick();
-    expect(finalCp?.completedStages).toEqual(['plan']);
+    expect(state.checkpoint?.completedStages).toEqual(['plan']);
 
     // Stage 2 attempt 1: fetch_sources throws 429 and schedules retry in 500ms
     currentTime += 1_000;
@@ -165,12 +165,12 @@ describe('Agentic AI example handlers (Portal Copilot, Research Agent, Complianc
     const runsAfterFail = await engine.getRuns('research-retry');
     expect(runsAfterFail[0]?.status).toBe('error');
     expect(runsAfterFail[0]?.error).toMatch(/429/i);
-    expect(finalCp?.completedStages).toEqual(['plan']);
+    expect(state.checkpoint?.completedStages).toEqual(['plan']);
 
     // Stage 2 attempt 2 (retry): succeeds and preserves stage 1 checkpoint
     currentTime += 500;
     await engine.tick();
-    expect(finalCp?.completedStages).toEqual(['plan', 'fetch_sources']);
+    expect(state.checkpoint?.completedStages).toEqual(['plan', 'fetch_sources']);
   });
 
   it('Compliance Brain detects PII/secret patterns and redacts findings accurately', () => {

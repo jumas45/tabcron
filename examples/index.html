@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TabCron — Agentic AI Examples Studio</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-title-row">
+            <h1>TabCron Examples Studio</h1>
+            <span
+              id="studio-leader-badge"
+              data-testid="studio-leader-badge"
+              class="role-badge role-standby"
+              >INITIALIZING</span
+            >
+          </div>
+          <p class="subtitle">
+            Three production-grade agentic AI blueprints running 100% client-side in a Dedicated Web
+            Worker with Web Locks failover and AES-256-GCM IndexedDB checkpoints.
+          </p>
+        </div>
+
+        <div class="topbar-actions">
+          <div class="meta-chip" title="Web Locks & BroadcastChannel isolation namespace">
+            <span class="meta-label">Namespace</span>
+            <code id="studio-namespace-label">agent-studio</code>
+          </div>
+          <div class="meta-chip" title="Browser IndexedDB storage usage estimate">
+            <span class="meta-label">Storage</span>
+            <code id="studio-storage-label">Checking…</code>
+          </div>
+          <button type="button" id="btn-open-peer" class="btn btn-secondary">Open Peer Tab</button>
+          <button type="button" id="btn-toggle-election" class="btn btn-secondary">
+            Release Lock
+          </button>
+        </div>
+      </header>
+
+      <nav class="studio-tabs" aria-label="Agentic AI Use Cases" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected="true"
+          id="tab-usecase-copilot"
+          data-testid="tab-usecase-copilot"
+          class="studio-tab is-active"
+        >
+          <span class="tab-index">01</span>
+          <span class="tab-text">
+            <strong>Enterprise Portal Copilot</strong>
+            <span>In-worker SSO key · Single-leader delta scan</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected="false"
+          id="tab-usecase-research"
+          data-testid="tab-usecase-research"
+          class="studio-tab"
+        >
+          <span class="tab-index">02</span>
+          <span class="tab-text">
+            <strong>Deep Research Agent</strong>
+            <span>5-stage checkpoint loop · 429 jittered retry</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected="false"
+          id="tab-usecase-compliance"
+          data-testid="tab-usecase-compliance"
+          class="studio-tab"
+        >
+          <span class="tab-index">03</span>
+          <span class="tab-text">
+            <strong>Local Compliance Brain</strong>
+            <span>PII redaction · Live AES-GCM key rotation</span>
+          </span>
+        </button>
+      </nav>
+
+      <main class="workspace-grid">
+        <section class="column-primary">
+          <!-- USE CASE 01: ENTERPRISE PORTAL COPILOT -->
+          <article id="panel-usecase-copilot" class="panel usecase-panel" role="tabpanel">
+            <div class="panel-header">
+              <div>
+                <h2>01 · Zero-Backend Enterprise Portal Copilot</h2>
+                <p class="panel-desc">
+                  Unlocks a PBKDF2-derived AES-256-GCM key purely inside Worker memory (never
+                  written to IndexedDB) and polls Jira, ServiceNow, and Salesforce through a single
+                  elected leader tab.
+                </p>
+              </div>
+              <span
+                id="copilot-key-status"
+                data-testid="copilot-key-status"
+                class="pill pill-neutral"
+                >Default IndexedDB Key</span
+              >
+            </div>
+
+            <div class="control-block">
+              <div class="form-row two-col-wide">
+                <div class="field">
+                  <label for="input-copilot-passphrase">SSO / Enterprise Session Passphrase</label>
+                  <input
+                    id="input-copilot-passphrase"
+                    data-testid="input-copilot-passphrase"
+                    type="password"
+                    value="enterprise-sso-demo-2026"
+                    spellcheck="false"
+                    autocomplete="off"
+                    placeholder="Enter session passphrase"
+                  />
+                </div>
+                <div class="field field-align-end">
+                  <button
+                    type="button"
+                    id="btn-copilot-unlock"
+                    data-testid="btn-copilot-unlock"
+                    class="btn btn-secondary"
+                  >
+                    Unlock Key in Worker
+                  </button>
+                </div>
+              </div>
+
+              <div class="form-row three-col">
+                <div class="field">
+                  <label>Monitored Internal Portals</label>
+                  <div class="checkbox-group compact">
+                    <label class="checkbox-label">
+                      <input type="checkbox" id="copilot-src-jira" value="jira" checked />
+                      <span>Jira</span>
+                    </label>
+                    <label class="checkbox-label">
+                      <input
+                        type="checkbox"
+                        id="copilot-src-servicenow"
+                        value="servicenow"
+                        checked
+                      />
+                      <span>ServiceNow</span>
+                    </label>
+                    <label class="checkbox-label">
+                      <input
+                        type="checkbox"
+                        id="copilot-src-salesforce"
+                        value="salesforce"
+                        checked
+                      />
+                      <span>Salesforce</span>
+                    </label>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="input-copilot-sla">SLA Breach Threshold (mins)</label>
+                  <input
+                    id="input-copilot-sla"
+                    type="number"
+                    min="10"
+                    max="240"
+                    value="60"
+                  />
+                </div>
+                <div class="field field-align-end">
+                  <button
+                    type="button"
+                    id="btn-copilot-scan"
+                    data-testid="btn-copilot-scan"
+                    class="btn btn-primary"
+                  >
+                    Scan Portals Now
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="output-block">
+              <div class="output-header">
+                <h3>Latest Encrypted Delta Digest</h3>
+                <code id="copilot-cursor-label" class="mono-meta">cursor: pending</code>
+              </div>
+              <p
+                id="copilot-digest"
+                data-testid="copilot-digest"
+                class="digest-banner"
+              >
+                No portal scans executed yet. Unlock the in-worker SSO key and click "Scan Portals
+                Now" (or open a Peer Tab to watch BroadcastChannel mirroring).
+              </p>
+              <div
+                id="copilot-breaches"
+                data-testid="copilot-breaches"
+                class="records-list"
+              ></div>
+            </div>
+          </article>
+
+          <!-- USE CASE 02: DEEP RESEARCH AGENT -->
+          <article id="panel-usecase-research" class="panel usecase-panel hidden" role="tabpanel">
+            <div class="panel-header">
+              <div>
+                <h2>02 · Crash-Resilient Deep Research Agent</h2>
+                <p class="panel-desc">
+                  Executes a 5-stage synthesis pipeline with encrypted checkpoints after every
+                  step. Fault injection simulates an LLM HTTP 429 rate-limit burst to verify
+                  automatic jittered retry recovery.
+                </p>
+              </div>
+              <span
+                id="research-progress"
+                data-testid="research-progress"
+                class="pill pill-neutral"
+                >0 / 5 stages</span
+              >
+            </div>
+
+            <div class="control-block">
+              <div class="form-row two-col-wide">
+                <div class="field">
+                  <label for="input-research-topic">Research Topic</label>
+                  <input
+                    id="input-research-topic"
+                    data-testid="input-research-topic"
+                    type="text"
+                    value="Zero-Backend Browser AI Agents"
+                    spellcheck="false"
+                    placeholder="Enter research topic"
+                  />
+                </div>
+                <div class="field field-align-end action-row">
+                  <button
+                    type="button"
+                    id="btn-research-start"
+                    data-testid="btn-research-start"
+                    class="btn btn-primary"
+                  >
+                    Run 5-Stage Research
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-research-reset"
+                    class="btn btn-secondary"
+                  >
+                    Reset
+                  </button>
+                </div>
+              </div>
+
+              <label class="checkbox-label">
+                <input
+                  type="checkbox"
+                  id="checkbox-research-429"
+                  data-testid="checkbox-research-429"
+                  checked
+                />
+                <span>
+                  Inject simulated LLM HTTP 429 rate-limit failure on <code>fetch_sources</code>
+                  (attempt 1) to test automatic jittered backoff recovery
+                </span>
+              </label>
+            </div>
+
+            <div class="stage-stepper" id="research-stepper">
+              <div class="stage-step" data-stage="plan">1. Plan</div>
+              <div class="stage-step" data-stage="fetch_sources">2. Fetch Sources</div>
+              <div class="stage-step" data-stage="extract_findings">3. Extract</div>
+              <div class="stage-step" data-stage="verify_citations">4. Verify</div>
+              <div class="stage-step" data-stage="synthesize_memo">5. Synthesize</div>
+            </div>
+
+            <div class="output-block">
+              <div class="output-header">
+                <h3>Checkpointed Findings &amp; Synthesized Brief</h3>
+                <code id="research-status-meta" class="mono-meta">idle</code>
+              </div>
+              <div id="research-findings" class="records-list"></div>
+              <pre
+                id="research-memo"
+                data-testid="research-memo"
+                class="memo-box"
+              >Launch the pipeline to synthesize an encrypted, checkpointed executive research memo.</pre>
+            </div>
+          </article>
+
+          <!-- USE CASE 03: LOCAL COMPLIANCE BRAIN -->
+          <article
+            id="panel-usecase-compliance"
+            class="panel usecase-panel hidden"
+            role="tabpanel"
+          >
+            <div class="panel-header">
+              <div>
+                <h2>03 · Local-First Compliance &amp; Second Brain Agent</h2>
+                <p class="panel-desc">
+                  Scans sensitive drafts strictly inside the local Worker for SSNs, API keys, card
+                  numbers, and policy-risk phrases, compacts redacted rolling memory, and supports
+                  live zero-downtime AES-256-GCM key rotation.
+                </p>
+              </div>
+              <span id="compliance-stats" class="pill pill-neutral">0 scans · 0 flags</span>
+            </div>
+
+            <div class="control-block">
+              <div class="field">
+                <label for="input-compliance-title">Local Note Title</label>
+                <input
+                  id="input-compliance-title"
+                  data-testid="input-compliance-title"
+                  type="text"
+                  value="Q4 Vendor Security Review"
+                  spellcheck="false"
+                />
+              </div>
+              <div class="field">
+                <label for="input-compliance-text">Sensitive Local Draft (Never Leaves Browser)</label>
+                <textarea
+                  id="input-compliance-text"
+                  data-testid="input-compliance-text"
+                  rows="3"
+                  spellcheck="false"
+                >Verify SSN 123-45-6789 and key sk-live-demo98765432 are removed before unapproved disclosure.</textarea>
+              </div>
+              <div class="action-row">
+                <button
+                  type="button"
+                  id="btn-compliance-scan"
+                  data-testid="btn-compliance-scan"
+                  class="btn btn-primary"
+                >
+                  Scan &amp; Encrypt Locally
+                </button>
+                <button
+                  type="button"
+                  id="btn-compliance-rotate"
+                  data-testid="btn-compliance-rotate"
+                  class="btn btn-secondary"
+                >
+                  Rotate AES-GCM Key Live
+                </button>
+              </div>
+            </div>
+
+            <div class="output-block">
+              <div class="output-header">
+                <h3>Compacted Redacted Agent Memory</h3>
+                <code id="compliance-key-meta" class="mono-meta">keyring: active</code>
+              </div>
+              <div
+                id="compliance-memory"
+                data-testid="compliance-memory"
+                class="records-list"
+              >
+                <div class="empty-state">
+                  No local notes scanned yet. Run a compliance scan to populate bounded encrypted
+                  memory.
+                </div>
+              </div>
+            </div>
+
+            <div class="output-block">
+              <div class="output-header">
+                <h3>Raw IndexedDB Storage Inspector (Zero-Plaintext Verification)</h3>
+                <code class="mono-meta">Direct TabCronStorage read</code>
+              </div>
+              <pre
+                id="compliance-raw-idb"
+                data-testid="compliance-raw-idb"
+                class="code-inspector"
+              >Run a scan to inspect raw AES-256-GCM ciphertext bytes persisted in IndexedDB.</pre>
+            </div>
+          </article>
+        </section>
+
+        <!-- SHARED SIDEBAR: CROSS-TAB EVENT STREAM -->
+        <aside class="column-secondary">
+          <section class="panel">
+            <div class="panel-header">
+              <h2>Cross-Tab Lifecycle Stream</h2>
+              <button type="button" id="btn-clear-log" class="btn-link">Clear</button>
+            </div>
+            <p class="panel-desc compact-desc">
+              Live events from the local Worker and peer tabs via <code>BroadcastChannel</code>
+              (leader election, retries, key rotations, and job completions).
+            </p>
+            <ul
+              id="studio-event-log"
+              data-testid="studio-event-log"
+              class="event-log"
+            ></ul>
+          </section>
+        </aside>
+      </main>
+    </div>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
