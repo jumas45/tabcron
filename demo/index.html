@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TabCron Console — Client-Side Browser Scheduler</title>
+    <meta
+      name="description"
+      content="Live browser console for TabCron demonstrating Web Locks multi-tab leader election, Dedicated Web Worker scheduling, IndexedDB persistence, and AES-256-GCM encrypted checkpoints."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand-block">
+          <div class="brand-title-row">
+            <h1>TabCron Console</h1>
+            <span
+              id="leader-badge"
+              data-testid="leader-badge"
+              class="role-badge role-standby"
+              aria-live="polite"
+            >
+              STANDBY
+            </span>
+          </div>
+          <p class="subtitle">
+            Dedicated Web Worker · Web Locks Leader Election · IndexedDB · AES-256-GCM
+          </p>
+        </div>
+
+        <div class="topbar-actions">
+          <div class="meta-chip" title="Active Web Locks namespace">
+            <span class="meta-label">Namespace</span>
+            <code id="namespace-label" data-testid="namespace-label">demo-console</code>
+          </div>
+          <button type="button" id="btn-open-peer" class="btn btn-secondary">
+            Open Peer Tab
+          </button>
+          <button type="button" id="btn-toggle-election" class="btn btn-secondary">
+            Release Lock
+          </button>
+        </div>
+      </header>
+
+      <section class="metrics-strip" aria-label="Scheduler telemetry">
+        <div class="metric-item">
+          <span class="metric-label">Tab Role</span>
+          <strong id="metric-role" data-testid="metric-role" class="metric-value">Standby</strong>
+        </div>
+        <div class="metric-item">
+          <span class="metric-label">Active Jobs</span>
+          <strong id="metric-active-jobs" data-testid="metric-active-jobs" class="metric-value">0</strong>
+        </div>
+        <div class="metric-item">
+          <span class="metric-label">Total Runs</span>
+          <strong id="metric-total-runs" data-testid="metric-total-runs" class="metric-value">0</strong>
+        </div>
+        <div class="metric-item">
+          <span class="metric-label">Storage Security</span>
+          <strong id="metric-crypto" data-testid="metric-crypto" class="metric-value metric-mono">
+            AES-256-GCM
+          </strong>
+        </div>
+      </section>
+
+      <main class="workspace-grid">
+        <section class="column-primary" aria-label="Job scheduling and queue">
+          <article class="panel">
+            <div class="panel-header">
+              <h2>Schedule a Job</h2>
+              <span class="panel-hint">Persists to IndexedDB and runs on the elected leader worker</span>
+            </div>
+
+            <form id="job-form" class="job-form">
+              <div class="form-row two-col">
+                <div class="field">
+                  <label for="input-job-id">Job ID</label>
+                  <input
+                    id="input-job-id"
+                    data-testid="input-job-id"
+                    type="text"
+                    placeholder="e.g. agent-research-1"
+                    required
+                  />
+                </div>
+                <div class="field">
+                  <label for="input-job-name">Display Name</label>
+                  <input
+                    id="input-job-name"
+                    data-testid="input-job-name"
+                    type="text"
+                    placeholder="e.g. Research Agent Loop"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div class="form-row three-col">
+                <div class="field">
+                  <label for="select-handler">Worker Handler</label>
+                  <select id="select-handler" data-testid="select-handler">
+                    <option value="agent-loop">agent-loop (stateful checkpoints)</option>
+                    <option value="heartbeat">heartbeat (lightweight ping)</option>
+                    <option value="flaky-task">flaky-task (fails once, retries)</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="select-schedule-type">Schedule Type</label>
+                  <select id="select-schedule-type" data-testid="select-schedule-type">
+                    <option value="interval">Fixed Interval (ms)</option>
+                    <option value="cron">Cron Expression</option>
+                  </select>
+                </div>
+
+                <div class="field" id="interval-field">
+                  <label for="input-interval-ms">Interval (ms)</label>
+                  <input
+                    id="input-interval-ms"
+                    data-testid="input-interval-ms"
+                    type="number"
+                    min="100"
+                    step="100"
+                    value="3000"
+                  />
+                </div>
+
+                <div class="field hidden" id="cron-field">
+                  <label for="input-cron-expr">Cron (5-field)</label>
+                  <input
+                    id="input-cron-expr"
+                    data-testid="input-cron-expr"
+                    type="text"
+                    value="*/1 * * * *"
+                    placeholder="*/1 * * * *"
+                  />
+                </div>
+              </div>
+
+              <div class="form-row two-col">
+                <div class="field">
+                  <label for="select-misfire">Misfire Policy</label>
+                  <select id="select-misfire" data-testid="select-misfire">
+                    <option value="run_once">run_once (fire once on wake)</option>
+                    <option value="skip">skip (jump to next future tick)</option>
+                    <option value="catch_up">catch_up (replay missed ticks)</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="input-payload">JSON Payload</label>
+                  <input
+                    id="input-payload"
+                    data-testid="input-payload"
+                    type="text"
+                    value='{"endpoint":"/api/sync","cursor":"init"}'
+                  />
+                </div>
+              </div>
+
+              <div class="form-footer">
+                <div class="checkbox-group">
+                  <label class="checkbox-label">
+                    <input
+                      id="checkbox-encrypt-payload"
+                      data-testid="checkbox-encrypt-payload"
+                      type="checkbox"
+                      checked
+                    />
+                    <span>Encrypt payload</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input
+                      id="checkbox-encrypt-checkpoints"
+                      data-testid="checkbox-encrypt-checkpoints"
+                      type="checkbox"
+                      checked
+                    />
+                    <span>Encrypt checkpoints</span>
+                  </label>
+                </div>
+
+                <button
+                  type="submit"
+                  id="btn-schedule-job"
+                  data-testid="btn-schedule-job"
+                  class="btn btn-primary"
+                >
+                  Schedule Job
+                </button>
+              </div>
+              <p id="form-error" class="form-error hidden" role="alert"></p>
+            </form>
+          </article>
+
+          <article class="panel">
+            <div class="panel-header">
+              <h2>Job Queue</h2>
+              <span class="panel-hint">Shared across all same-origin tabs via IndexedDB</span>
+            </div>
+
+            <div id="jobs-empty" class="empty-state">
+              No scheduled jobs yet. Create one above or open a second tab to watch Web Locks failover.
+            </div>
+            <div id="jobs-list" data-testid="jobs-list" class="jobs-list"></div>
+          </article>
+        </section>
+
+        <aside class="column-secondary" aria-label="Diagnostics and storage inspection">
+          <article class="panel">
+            <div class="panel-header">
+              <h2>Raw IndexedDB Inspector</h2>
+              <span class="panel-hint">Verifies native AES-GCM binary storage at rest</span>
+            </div>
+            <pre
+              id="encryption-inspector"
+              data-testid="encryption-inspector"
+              class="code-inspector"
+            >Select "Inspect IDB" on any job to view its raw IndexedDB payload and checkpoint bytes.</pre>
+          </article>
+
+          <article class="panel">
+            <div class="panel-header">
+              <h2>Live Cross-Tab Event Stream</h2>
+              <button type="button" id="btn-clear-log" class="btn-link">Clear</button>
+            </div>
+            <ul id="event-log" data-testid="event-log" class="event-log"></ul>
+          </article>
+        </aside>
+      </main>
+    </div>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

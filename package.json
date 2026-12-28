@@ -27,16 +27,21 @@
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "demo:dev": "vite --config vite.demo.config.ts --port 4173 --strictPort",
+    "demo:build": "vite build --config vite.demo.config.ts",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "cron-schedule": "^8.0.1",
     "idb": "^8.0.3"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "fake-indexeddb": "^6.0.0",
     "tsup": "^8.3.0",
     "typescript": "^5.7.0",
+    "vite": "^5.4.21",
     "vitest": "^2.1.0"
   }
 }
