@@ -105,13 +105,31 @@ export class LeaderElection {
   }
 
   /**
-   * Acquires a non-blocking exclusive per-job lock.
+   * Runs `fn` while holding an exclusive Web Lock named `lockName`.
+   * Waits in FIFO order if another tab/worker currently holds the lock.
+   */
+  public static async withExclusiveLock<T>(
+    lockName: string,
+    fn: () => Promise<T>,
+    lockManager?: LockManagerLike
+  ): Promise<T> {
+    const manager = resolveLockManager(lockManager, lockManager !== undefined);
+    if (!manager || typeof manager.request !== 'function') {
+      return fn();
+    }
+
+    return manager.request(lockName, { mode: 'exclusive' }, async () => fn());
+  }
+
+  /**
+   * Acquires a non-blocking exclusive per-job lock scoped to `namespace`.
    * Returns `{ executed: false }` if another tab/worker is already running this job.
    */
   public static async withJobLock<T>(
     jobId: string,
     fn: () => Promise<T>,
-    lockManager?: LockManagerLike
+    lockManager?: LockManagerLike,
+    namespace = 'default'
   ): Promise<{ executed: true; value: T } | { executed: false }> {
     const manager = resolveLockManager(lockManager, lockManager !== undefined);
     if (!manager || typeof manager.request !== 'function') {
@@ -119,7 +137,7 @@ export class LeaderElection {
     }
 
     const result = await manager.request(
-      `tabcron:job:${jobId}`,
+      `tabcron:job:${namespace}:${jobId}`,
       { mode: 'exclusive', ifAvailable: true },
       async (lock) => {
         if (!lock) {
@@ -134,18 +152,19 @@ export class LeaderElection {
   }
 
   /**
-   * Checks whether a specific job currently has an active lock held anywhere on this origin.
-   * Useful for crash-recovery sweeps on leader promotion.
+   * Checks whether a specific job currently has an active lock held anywhere on this origin
+   * within the given `namespace`. Useful for crash-recovery sweeps on leader promotion.
    */
   public static async isJobLocked(
     jobId: string,
-    lockManager?: LockManagerLike
+    lockManager?: LockManagerLike,
+    namespace = 'default'
   ): Promise<boolean> {
     const manager = resolveLockManager(lockManager, lockManager !== undefined);
     if (!manager || typeof manager.query !== 'function') return false;
 
     const snapshot = await manager.query();
-    const target = `tabcron:job:${jobId}`;
+    const target = `tabcron:job:${namespace}:${jobId}`;
     return snapshot.held?.some((lock) => lock.name === target) ?? false;
   }
 }

@@ -7,7 +7,7 @@ import type {
 } from '../types';
 
 export const DEFAULT_DB_NAME = 'tabcron_db_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 interface TabCronDBSchema extends DBSchema {
   jobs: {
@@ -24,6 +24,7 @@ interface TabCronDBSchema extends DBSchema {
     indexes: {
       jobId: string;
       startedAt: number;
+      byJobStartedAt: [string, number];
     };
   };
   checkpoints: {
@@ -55,7 +56,7 @@ export class TabCronStorage {
   private async getDb(): Promise<IDBPDatabase<TabCronDBSchema>> {
     if (!this.dbPromise) {
       this.dbPromise = openDB<TabCronDBSchema>(this.dbName, DB_VERSION, {
-        upgrade(db) {
+        upgrade(db, _oldVersion, _newVersion, tx) {
           if (!db.objectStoreNames.contains('jobs')) {
             const jobStore = db.createObjectStore('jobs', { keyPath: 'id' });
             jobStore.createIndex('nextRunAt', 'nextRunAt');
@@ -65,6 +66,12 @@ export class TabCronStorage {
             const runStore = db.createObjectStore('runs', { keyPath: 'runId' });
             runStore.createIndex('jobId', 'jobId');
             runStore.createIndex('startedAt', 'startedAt');
+            runStore.createIndex('byJobStartedAt', ['jobId', 'startedAt']);
+          } else {
+            const runStore = tx.objectStore('runs');
+            if (!runStore.indexNames.contains('byJobStartedAt')) {
+              runStore.createIndex('byJobStartedAt', ['jobId', 'startedAt']);
+            }
           }
           if (!db.objectStoreNames.contains('checkpoints')) {
             const cpStore = db.createObjectStore('checkpoints', { keyPath: 'jobId' });
@@ -125,12 +132,18 @@ export class TabCronStorage {
 
   public async deleteJob(id: string): Promise<void> {
     const db = await this.getDb();
-    const tx = db.transaction(['jobs', 'checkpoints'], 'readwrite');
-    await Promise.all([
-      tx.objectStore('jobs').delete(id),
-      tx.objectStore('checkpoints').delete(id),
-      tx.done,
-    ]);
+    const tx = db.transaction(['jobs', 'checkpoints', 'runs'], 'readwrite');
+    await tx.objectStore('jobs').delete(id);
+    await tx.objectStore('checkpoints').delete(id);
+
+    const runIndex = tx.objectStore('runs').index('jobId');
+    let cursor = await runIndex.openCursor(id);
+    while (cursor) {
+      await cursor.delete();
+      cursor = await cursor.continue();
+    }
+
+    await tx.done;
   }
 
   // --- Runs ---
@@ -142,9 +155,22 @@ export class TabCronStorage {
 
   public async getRunsForJob(jobId: string, limit?: number): Promise<JobRunRecord[]> {
     const db = await this.getDb();
-    const runs = await db.getAllFromIndex('runs', 'jobId', jobId);
-    runs.sort((a, b) => b.startedAt - a.startedAt);
-    return limit !== undefined ? runs.slice(0, limit) : runs;
+    const tx = db.transaction('runs', 'readonly');
+    const index = tx.store.index('byJobStartedAt');
+    const range = IDBKeyRange.bound([jobId, -Infinity], [jobId, Infinity]);
+    const results: JobRunRecord[] = [];
+
+    let cursor = await index.openCursor(range, 'prev');
+    while (cursor) {
+      results.push(cursor.value);
+      if (limit !== undefined && results.length >= limit) {
+        break;
+      }
+      cursor = await cursor.continue();
+    }
+
+    await tx.done;
+    return results;
   }
 
   public async pruneRuns(jobId: string, options: PruneRunsOptions): Promise<number> {
