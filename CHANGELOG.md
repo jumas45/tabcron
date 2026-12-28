@@ -16,3 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `TabCronClient` and `createSchedulerWorkerHost` typed Web Worker RPC bridge (plus direct mode and `requestPersistentStorage()` helper).
 - Interactive Vite browser demo console (`demo/`) showing live leader/standby status, job scheduling, stateful checkpoints, cross-tab `BroadcastChannel` events, and a raw IndexedDB AES-GCM encryption inspector.
 - Playwright multi-tab E2E test suite (`e2e/multi-tab-failover.spec.ts`) verifying real browser Web Locks failover, zero-duplicate execution, encrypted storage at rest, and cross-tab event streaming.
+- Official GitHub `README.md`, MIT `LICENSE`, and ADR `0006` documenting P0 concurrency, locking, and IndexedDB v2 hardening.
+- Bounded concurrent job execution (`maxConcurrentJobs`), capped exponential retry backoff (`maxRetryDelayMs`), optional retry jitter (`retryJitterRatio`), and explicit `SchedulerEngine.dispose()` lifecycle separation.
+
+### Fixed
+- Prevented head-of-line blocking in `SchedulerEngine.tick()` by dispatching due jobs concurrently up to `maxConcurrentJobs`.
+- Isolated missing/unregistered handler errors inside `executeJob()` so one broken job cannot starve other due jobs in the same tick.
+- Eliminated stale-write job resurrection and pause overwrites by re-reading the latest job record from IndexedDB before committing post-run state.
+- Serialized cold-start AES-GCM key initialization across tabs via an exclusive Web Lock (`tabcron:keyinit:<namespace>`).
+- Scoped per-job Web Locks by namespace (`tabcron:job:<namespace>:<jobId>`) to prevent collisions across independent namespaces on the same origin.
+- Kept `BroadcastChannel` active across `stop()` → `start()` restarts while reserving permanent teardown for `dispose()`.
+- Preempted unresponsive handlers that ignore `AbortSignal` by racing `handler(ctx)` against the timeout via `Promise.race`.
+- Upgraded IndexedDB to schema v2 with a compound `byJobStartedAt` cursor index for bounded newest-first run queries and atomic cascade deletion of runs inside `deleteJob()`.
