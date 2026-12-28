@@ -201,4 +201,37 @@ test.describe('TabCron multi-tab E2E failover & encryption', () => {
       timeout: 5_000,
     });
   });
+
+  test('rotates AES-256-GCM encryption keys live while continuing to execute jobs encrypted under prior keys', async ({
+    page,
+  }) => {
+    const slug = `rotate_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const dbName = `tabcron_e2e_${slug}`;
+    await page.goto(`/?ns=${slug}&db=${dbName}&tick=200`);
+    await expect(page.getByTestId('leader-badge')).toHaveText('LEADER', { timeout: 10_000 });
+
+    // Schedule job 1 under initial key
+    await page.getByTestId('input-job-id').fill('rot-job-1');
+    await page.getByTestId('input-job-name').fill('Pre-Rotation Job');
+    await page.getByTestId('select-handler').selectOption('agent-loop');
+    await page.getByTestId('input-interval-ms').fill('60000');
+    await page.getByTestId('checkbox-encrypt-payload').check();
+    await page.getByTestId('checkbox-encrypt-checkpoints').check();
+    await page.getByTestId('btn-schedule-job').click();
+
+    // Rotate active encryption key via UI button
+    await page.getByTestId('btn-rotate-key').click();
+    await expect(page.getByTestId('event-log')).toContainText('crypto:key_rotated', {
+      timeout: 5_000,
+    });
+
+    // Trigger pre-rotation job: must still decrypt payload and save checkpoint under new key!
+    await page.getByTestId('btn-trigger-rot-job-1').click();
+    await expect(page.getByTestId('job-checkpoint-rot-job-1')).toContainText('Step 1', {
+      timeout: 5_000,
+    });
+
+    await page.getByTestId('btn-inspect-rot-job-1').click();
+    await expect(page.getByTestId('encryption-inspector')).toContainText('keyId');
+  });
 });

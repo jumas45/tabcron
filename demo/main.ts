@@ -30,6 +30,7 @@ const metricRoleEl = document.getElementById('metric-role')!;
 const metricActiveJobsEl = document.getElementById('metric-active-jobs')!;
 const metricTotalRunsEl = document.getElementById('metric-total-runs')!;
 const btnOpenPeer = document.getElementById('btn-open-peer') as HTMLButtonElement;
+const btnRotateKey = document.getElementById('btn-rotate-key') as HTMLButtonElement;
 const btnToggleElection = document.getElementById('btn-toggle-election') as HTMLButtonElement;
 const btnClearLog = document.getElementById('btn-clear-log') as HTMLButtonElement;
 
@@ -73,6 +74,7 @@ function summarizeRawValue(value: unknown): unknown {
     const blob = value as EncryptedBlob;
     return {
       alg: blob.alg,
+      keyId: blob.keyId ?? 'default',
       ivBytes: blob.iv.byteLength,
       ivHex: toHexPreview(blob.iv, 12),
       ciphertextBytes: blob.ciphertext.byteLength,
@@ -103,6 +105,7 @@ function eventKey(ev: TabCronEvent): string {
   const parts: string[] = [ev.type, String(ev.timestamp)];
   if ('jobId' in ev) parts.push(ev.jobId);
   if ('runId' in ev) parts.push(ev.runId);
+  if ('keyId' in ev) parts.push(ev.keyId);
   return parts.join('|');
 }
 
@@ -121,8 +124,12 @@ function appendEventLog(ev: TabCronEvent): void {
 
   const typeSpan = document.createElement('span');
   typeSpan.className = 'event-type';
-  if (ev.type.startsWith('leader:')) typeSpan.classList.add('ev-leader');
-  if (ev.type === 'job:failed') typeSpan.classList.add('ev-failed');
+  if (ev.type.startsWith('leader:') || ev.type.startsWith('crypto:')) {
+    typeSpan.classList.add('ev-leader');
+  }
+  if (ev.type === 'job:failed' || ev.type === 'job:dead_letter') {
+    typeSpan.classList.add('ev-failed');
+  }
   typeSpan.textContent = ev.type;
 
   const detailSpan = document.createElement('span');
@@ -130,13 +137,19 @@ function appendEventLog(ev: TabCronEvent): void {
   if ('jobId' in ev) {
     if (ev.type === 'job:completed') {
       detailSpan.textContent = `${ev.jobId} (attempt ${ev.attempt}, ${ev.durationMs}ms)`;
-    } else if (ev.type === 'job:failed') {
+    } else if (ev.type === 'job:failed' || ev.type === 'job:dead_letter') {
       detailSpan.textContent = `${ev.jobId}: ${ev.error}`;
     } else if (ev.type === 'job:updated') {
       detailSpan.textContent = `${ev.jobId} -> ${ev.status}`;
     } else {
       detailSpan.textContent = ev.jobId;
     }
+  } else if (ev.type === 'crypto:key_rotated') {
+    detailSpan.textContent = `active key -> ${ev.keyId}`;
+  } else if (ev.type === 'scheduler:woke') {
+    detailSpan.textContent = `drift ${ev.driftMs}ms`;
+  } else if (ev.type === 'storage:quota_recovered') {
+    detailSpan.textContent = `pruned ${ev.prunedRuns} runs`;
   } else {
     detailSpan.textContent = ev.namespace;
   }
@@ -159,7 +172,12 @@ async function readCheckpointStep(jobId: string): Promise<number | null> {
   try {
     let data: unknown = cp.state;
     if (cp.encrypted && isEncryptedBlob(cp.state)) {
-      const key = await inspectionStorage.getKey(`tabcron:key:${namespace}`);
+      const keyId = cp.state.keyId ?? 'default';
+      const storageKey =
+        keyId === 'default'
+          ? `tabcron:key:${namespace}`
+          : `tabcron:key:${namespace}:${keyId}`;
+      const key = await inspectionStorage.getKey(storageKey);
       if (!key) return null;
       data = await cryptoHelper.decryptJSON<AgentCheckpoint>(key, cp.state);
     }
@@ -397,6 +415,11 @@ async function main(): Promise<void> {
 
   btnOpenPeer.addEventListener('click', () => {
     window.open(window.location.href, '_blank');
+  });
+
+  btnRotateKey.addEventListener('click', async () => {
+    await client.rotateKey();
+    await refreshDashboard();
   });
 
   btnToggleElection.addEventListener('click', async () => {
