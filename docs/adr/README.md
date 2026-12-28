@@ -12,3 +12,4 @@ To add a new ADR, copy [`0000-template.md`](./0000-template.md) to the next numb
 | [0004](./0004-worker-execution-and-crash-recovery-model.md) | Dedicated Web Worker Tick Loop, Misfire Policies, and Crash-Recovery Sweeps | Accepted | 2026-12-27 |
 | [0005](./0005-vite-demo-console-and-playwright-multi-tab-e2e.md) | Vite Demo Console and Playwright Multi-Tab E2E Verification | Accepted | 2026-12-27 |
 | [0006](./0006-p0-concurrency-locking-and-idb-v2-hardening.md) | P0 Concurrency, Namespaced Locking, and IndexedDB v2 Hardening | Accepted | 2026-12-27 |
+| [0007](./0007-enterprise-key-rotation-observability-and-cross-browser-ci.md) | Enterprise Key Rotation, Observability, Quota Recovery, and Cross-Browser CI | Accepted | 2026-12-27 |

@@ -16,8 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `TabCronClient` and `createSchedulerWorkerHost` typed Web Worker RPC bridge (plus direct mode and `requestPersistentStorage()` helper).
 - Interactive Vite browser demo console (`demo/`) showing live leader/standby status, job scheduling, stateful checkpoints, cross-tab `BroadcastChannel` events, and a raw IndexedDB AES-GCM encryption inspector.
 - Playwright multi-tab E2E test suite (`e2e/multi-tab-failover.spec.ts`) verifying real browser Web Locks failover, zero-duplicate execution, encrypted storage at rest, and cross-tab event streaming.
-- Official GitHub `README.md`, MIT `LICENSE`, and ADR `0006` documenting P0 concurrency, locking, and IndexedDB v2 hardening.
+- Official GitHub `README.md`, MIT `LICENSE`, and ADRs `0006`–`0007`.
 - Bounded concurrent job execution (`maxConcurrentJobs`), capped exponential retry backoff (`maxRetryDelayMs`), optional retry jitter (`retryJitterRatio`), and explicit `SchedulerEngine.dispose()` lifecycle separation.
+- Key versioning (`EncryptedBlob.keyId`), zero-downtime key rotation (`rotateKey`), IndexedDB v3 `meta` store, and in-worker PBKDF2 passphrase/SSO unlock (`unlockWithPassphrase`) over typed Worker RPC.
+- Structured logging (`TabCronLogger`), dead-letter callbacks & events (`onDeadLetter`, `job:dead_letter`), wake-drift telemetry (`scheduler:woke`), `QuotaExceededError` emergency run pruning (`pruneOldestRuns`, `storage:quota_recovered`), and `TabCronClient.getStorageEstimate()`.
+- Cross-browser Playwright E2E test matrix (Chromium, Firefox, WebKit) and GitHub Actions CI workflow (`.github/workflows/ci.yml`) with zero `npm audit` vulnerabilities (`vitest@5`, `vite@8`, `tsup@9`).
 
 ### Fixed
 - Prevented head-of-line blocking in `SchedulerEngine.tick()` by dispatching due jobs concurrently up to `maxConcurrentJobs`.

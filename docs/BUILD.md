@@ -39,15 +39,27 @@ Build the static production demo bundle into `demo/dist/`:
 npm run demo:build
 ```
 
-## Run Playwright Multi-Tab E2E Tests
+## Run Playwright Cross-Browser Multi-Tab E2E Tests
 
-Runs real multi-tab Chromium/Chrome tests covering Web Locks leader election, leader crash failover, checkpoint resumption, AES-256-GCM at-rest verification in IndexedDB, and `BroadcastChannel` event mirroring:
+Install browser engines once (if not already present):
+
+```bash
+npx playwright install chromium firefox webkit
+```
+
+Run the 18-test cross-browser suite (Chromium, Firefox, and WebKit) covering Web Locks leader election, leader crash failover, checkpoint resumption, AES-256-GCM at-rest verification, live key rotation, and `BroadcastChannel` event mirroring:
 
 ```bash
 npm run test:e2e
 ```
 
-Playwright automatically launches the Vite demo server via `playwright.config.ts` and uses `/usr/bin/google-chrome` when present (falling back to Playwright's bundled Chromium otherwise).
+Playwright automatically launches the Vite demo server via `playwright.config.ts` and uses `/usr/bin/google-chrome` for the `chromium` project when present (falling back to Playwright's bundled Chromium otherwise).
+
+## Security Audit
+
+```bash
+npm audit
+```
 
 ## Typecheck
 
@@ -65,7 +77,7 @@ npm run build
 
 ## Release Checklist
 
-1. Ensure `npm test`, `npm run test:e2e`, `npm run typecheck`, `npm run build`, and `npm run demo:build` all pass cleanly.
+1. Ensure `npm audit` (0 vulnerabilities), `npm test`, `npm run test:e2e` (Chromium + Firefox + WebKit), `npm run typecheck`, `npm run build`, and `npm run demo:build` all pass cleanly.
 2. Verify all significant decisions have Accepted ADRs in `docs/adr/` and are listed in `docs/adr/README.md`.
 3. Move entries under `## [Unreleased]` in `CHANGELOG.md` into a new versioned heading with release date.
 4. Bump `version` in `package.json`, tag the release, and publish with `npm publish`.

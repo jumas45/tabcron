@@ -177,8 +177,10 @@ await client.start();
 | Option | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `namespace` | `string` | `'default'` | Scopes leader lock, per-job locks, key-init lock, and `BroadcastChannel`. |
-| `storage` | `TabCronStorage` | `new TabCronStorage()` | IndexedDB v2 persistence instance (`tabcron_db_v1`). |
+| `storage` | `TabCronStorage` | `new TabCronStorage()` | IndexedDB v3 persistence instance (`tabcron_db_v1`). |
 | `cryptoKey` | `CryptoKey` | Auto-generated | Optional caller-provided / PBKDF2-derived AES-GCM-256 key. |
+| `logger` | `TabCronLogger` | `console` wrapper | Structured logger (`debug?`, `info?`, `warn`, `error`) for internal diagnostics. |
+| `onDeadLetter` | `(info: DeadLetterInfo) => void \| Promise<void>` | `undefined` | Dead-letter callback invoked when a job exhausts `maxRetries` and fails permanently. |
 | `tickIntervalMs` | `number` | `1000` | Wall-clock polling interval inside the leader worker (ms). |
 | `maxConcurrentJobs` | `number` | `4` | Maximum due jobs executed concurrently per tick. |
 | `misfireGraceMs` | `number` | `1000` | Normal timer jitter tolerance before misfire policy activates. |
@@ -187,6 +189,7 @@ await client.start();
 | `runRetentionMs` | `number` | `undefined` | Optional TTL (ms) for pruning old run history records. |
 | `maxRetryDelayMs` | `number` | `60000` | Upper bound (ms) for exponential retry backoff. |
 | `retryJitterRatio` | `number` | `0` | Symmetric random jitter ratio (`0`–`1`, e.g., `0.2` for ±20%). |
+| `quotaPruneBatchSize` | `number` | `50` | Oldest runs pruned automatically on `QuotaExceededError` before retrying a write. |
 
 ### `TabCronClient` Methods
 
@@ -196,29 +199,34 @@ await client.start();
 - `pauseJob(jobId)` / `resumeJob(jobId)` / `removeJob(jobId)` — Lifecycle control (`removeJob` atomically deletes job, checkpoint, and run history).
 - `triggerJob(jobId)` — Manually execute a job immediately (even if paused).
 - `listJobs()` / `getJob(jobId)` / `getRuns(jobId, limit?)` / `getStatus()` — Read state and bounded newest-first run history.
-- `subscribe(listener)` — Subscribe to `TabCronEvent` (`leader:acquired`, `leader:lost`, `job:started`, `job:completed`, `job:failed`, `job:recovered`, `job:updated`, `job:removed`).
-- `TabCronClient.requestPersistentStorage()` — Safe wrapper around `navigator.storage.persist()`.
+- `unlockWithPassphrase(passphrase, options?)` — Derive a non-extractable AES-256-GCM key purely in worker memory (PBKDF2-SHA256) without writing key material to IndexedDB.
+- `rotateKey(options?)` — Rotate to a new versioned `keyId` (auto-generated or passphrase-derived) while keeping older keys readable for existing encrypted jobs and checkpoints.
+- `subscribe(listener)` — Subscribe to `TabCronEvent` (`leader:acquired`, `leader:lost`, `scheduler:woke`, `job:started`, `job:completed`, `job:failed`, `job:dead_letter`, `job:recovered`, `job:updated`, `job:removed`, `crypto:key_rotated`, `storage:quota_recovered`).
+- `TabCronClient.requestPersistentStorage()` / `TabCronClient.getStorageEstimate()` — Safe wrappers around `navigator.storage.persist()` and `navigator.storage.estimate()`.
 
 ---
 
 ## Security Model
 
-- **Authenticated encryption:** `TabCronCrypto` uses **AES-256-GCM** with a fresh 12-byte random IV (`crypto.getRandomValues`) on every write. Ciphertext tampering or wrong-key decryption fails authentication immediately.
-- **Native binary storage:** Encrypted payloads and checkpoints are stored directly in IndexedDB as `{ alg: 'AES-GCM', iv: Uint8Array, ciphertext: ArrayBuffer }` via structured clone—avoiding Base64 size inflation and `String.fromCharCode` stack limits on large agent checkpoints.
+- **Authenticated encryption with key versioning:** `TabCronCrypto` uses **AES-256-GCM** with a fresh 12-byte random IV (`crypto.getRandomValues`) on every write and stamps `keyId` onto each `EncryptedBlob`. Ciphertext tampering or wrong-key decryption fails authentication immediately.
+- **Zero-downtime key rotation:** Calling `client.rotateKey()` switches all new writes to a fresh `keyId` while decryption resolves historical keys by `blob.keyId ?? 'default'`.
+- **Native binary storage:** Encrypted payloads and checkpoints are stored directly in IndexedDB as `{ alg: 'AES-GCM', keyId, iv: Uint8Array, ciphertext: ArrayBuffer }` via structured clone—avoiding Base64 size inflation and `String.fromCharCode` stack limits on large agent checkpoints.
 - **Key management options:**
-  - *Default (zero-friction):* Automatically generates a **non-extractable** `CryptoKey` under an exclusive Web Lock (`tabcron:keyinit:<namespace>`) and stores the key handle in IndexedDB. Raw key bytes cannot be exported by JavaScript; however, like any browser storage, an active same-origin XSS attacker could still invoke `crypto.subtle.decrypt` using the handle.
-  - *Passphrase / SSO-derived key:* Use `TabCronCrypto.deriveKeyFromPassphrase(secret, salt)` (PBKDF2-SHA256, 310,000 iterations) and inject the resulting key via `SchedulerEngineOptions.cryptoKey` so no key material is persisted on disk.
+  - *In-worker passphrase / SSO-derived key (recommended for high-sensitivity data):* Call `await client.unlockWithPassphrase(ssoSecret, { keyId: 'sso-2026-q4' })`. The non-extractable `CryptoKey` is derived via PBKDF2-SHA256 (310,000 iterations) strictly inside Web Worker memory; only the random 16-byte salt is stored in IndexedDB `meta`.
+  - *Auto-generated IndexedDB key (zero-friction default):* Automatically generates a **non-extractable** `CryptoKey` under an exclusive Web Lock (`tabcron:keyinit:<namespace>`) and stores the key handle in IndexedDB. Raw key bytes cannot be exported by JavaScript; however, like any browser storage, an active same-origin XSS attacker could invoke `crypto.subtle.decrypt` using the handle.
 
 ---
 
 ## Browser Support & Enterprise Deployment
 
-| Browser | Minimum Version | Web Locks | Web Workers | IndexedDB | Web Crypto |
-| :--- | :--- | :---: | :---: | :---: | :---: |
-| Chrome / Chromium | 69+ | ✅ | ✅ | ✅ | ✅ |
-| Microsoft Edge | 79+ | ✅ | ✅ | ✅ | ✅ |
-| Firefox | 96+ | ✅ | ✅ | ✅ | ✅ |
-| Safari | 15.4+ | ✅ | ✅ | ✅ | ✅ |
+Verified continuously in CI with real multi-tab Playwright E2E tests across **Chromium**, **Firefox**, and **WebKit**:
+
+| Browser | Minimum Version | Web Locks | Web Workers | IndexedDB | Web Crypto | E2E Verified |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| Chrome / Chromium | 69+ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Microsoft Edge | 79+ | ✅ | ✅ | ✅ | ✅ | ✅ (Chromium) |
+| Firefox | 96+ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Safari / WebKit | 15.4+ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 ### Enterprise MDM / Tab-Discarding Policy Guidance
 
@@ -226,7 +234,7 @@ Modern browsers aggressively freeze or discard inactive tabs (Chrome **Memory Sa
 
 - **Google Chrome Enterprise:** Add your origin to [`AutoDiscardable` / `TabDiscardingExceptions`](https://chromeenterprise.google/policies/#TabDiscardingExceptions).
 - **Microsoft Edge Enterprise:** Add your origin to [`SleepingTabsBlockedForUrls`](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies#sleepingtabsblockedforurls).
-- Call `TabCronClient.requestPersistentStorage()` during app boot to protect IndexedDB from eviction under disk pressure.
+- Call `TabCronClient.requestPersistentStorage()` during app boot and monitor `scheduler:woke` drift events and `TabCronClient.getStorageEstimate()` in enterprise telemetry.
 
 > **Note:** TabCron requires at least one open tab on the target origin to execute jobs. It does not run when the entire browser process is closed.
 
@@ -234,16 +242,19 @@ Modern browsers aggressively freeze or discard inactive tabs (Chrome **Memory Sa
 
 ## Live Demo Console & Development
 
-TabCron ships with an interactive browser console under [`demo/`](./demo/) that lets you test multi-tab Web Locks failover, stateful encrypted agent checkpoints, `BroadcastChannel` mirroring, and raw IndexedDB AES-GCM inspection.
+TabCron ships with an interactive browser console under [`demo/`](./demo/) that lets you test multi-tab Web Locks failover, stateful encrypted agent checkpoints, live AES-GCM key rotation, `BroadcastChannel` mirroring, and raw IndexedDB byte inspection.
 
 ```bash
 # Install dependencies
 npm install
 
+# Run security audit (0 runtime & dev vulnerabilities)
+npm audit
+
 # Run unit & integration test suite (Vitest + fake-indexeddb)
 npm test
 
-# Run real multi-tab browser E2E failover & encryption tests (Playwright)
+# Run real cross-browser multi-tab E2E failover & encryption tests (Chromium, Firefox, WebKit)
 npm run test:e2e
 
 # Launch the interactive TabCron Console demo locally
@@ -260,7 +271,7 @@ npm run build
 
 - [AGENTS.md](./AGENTS.md) — Mandatory red-green-refactor TDD workflow and documentation rules
 - [docs/BUILD.md](./docs/BUILD.md) — Build, test, demo, and release guide
-- [docs/adr/README.md](./docs/adr/README.md) — Architecture Decision Records (`0001`–`0006`)
+- [docs/adr/README.md](./docs/adr/README.md) — Architecture Decision Records (`0001`–`0007`)
 - [CHANGELOG.md](./CHANGELOG.md) — Keep a Changelog release history
 
 ## License
