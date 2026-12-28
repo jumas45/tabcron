@@ -244,6 +244,14 @@ Modern browsers aggressively freeze or discard inactive tabs (Chrome **Memory Sa
 
 TabCron ships with an interactive browser console under [`demo/`](./demo/) that lets you test multi-tab Web Locks failover, stateful encrypted agent checkpoints, live AES-GCM key rotation, `BroadcastChannel` mirroring, and raw IndexedDB byte inspection.
 
+### Leader Tab (`LEADER`) — Encrypted Agent Checkpoints, Key Rotation & Raw IndexedDB Inspector
+
+![TabCron Console Leader Tab](./docs/images/tabcron-console-leader.png)
+
+### Peer Tab (`STANDBY`) — Live Cross-Tab `BroadcastChannel` Event Mirroring
+
+![TabCron Console Standby Tab](./docs/images/tabcron-console-standby.png)
+
 ```bash
 # Install dependencies
 npm install
