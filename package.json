@@ -3,6 +3,32 @@
   "version": "0.1.0",
   "description": "Zero-backend, client-side browser task scheduler and resumable background agent loop library using TypeScript, Web Workers, IndexedDB, Web Locks API, and Web Crypto API (AES-GCM).",
   "license": "MIT",
+  "homepage": "https://github.com/jumas45/tabcron#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jumas45/tabcron.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jumas45/tabcron/issues"
+  },
+  "keywords": [
+    "tabcron",
+    "cron",
+    "task-scheduler",
+    "browser-scheduler",
+    "typescript",
+    "web-workers",
+    "web-locks",
+    "indexeddb",
+    "web-crypto",
+    "aes-gcm",
+    "leader-election",
+    "broadcast-channel",
+    "ai-agents",
+    "agent-loop",
+    "local-first",
+    "zero-backend"
+  ],
   "sideEffects": false,
   "type": "module",
   "main": "./dist/index.cjs",

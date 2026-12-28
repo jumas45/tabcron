@@ -1,10 +1,11 @@
 # TabCron
 
+[![CI](https://github.com/jumas45/tabcron/actions/workflows/ci.yml/badge.svg)](https://github.com/jumas45/tabcron/actions/workflows/ci.yml)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-0f766e.svg)](./LICENSE)
 [![Runtime Dependencies](https://img.shields.io/badge/runtime%20deps-2%20(cron--schedule%2C%20idb)-18181b.svg)](./package.json)
-[![Cross-Browser E2E](https://img.shields.io/badge/E2E-Chromium%20%C2%B7%20Firefox%20%C2%B7%20WebKit-059669.svg)](./.github/workflows/ci.yml)
-[![Security Audit](https://img.shields.io/badge/npm%20audit-0%20vulnerabilities-0f766e.svg)](./.github/workflows/ci.yml)
+[![Cross-Browser E2E](https://img.shields.io/badge/E2E-Chromium%20%C2%B7%20Firefox%20%C2%B7%20WebKit-059669.svg)](https://github.com/jumas45/tabcron/actions/workflows/ci.yml)
+[![Security Audit](https://img.shields.io/badge/npm%20audit-0%20vulnerabilities-0f766e.svg)](https://github.com/jumas45/tabcron/actions/workflows/ci.yml)
 
 **Zero-backend, client-side browser task scheduler and resumable background agent loop library.**
 
