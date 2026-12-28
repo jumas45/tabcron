@@ -230,7 +230,7 @@ if (quota && quota.usageRatio > 0.8) {
 | **Concurrency & Isolation** | Bounded `maxConcurrentJobs` pool; missing-handler errors isolated per job; stale-write checks prevent pausing/deleting races and job resurrection. |
 | **Zero-Downtime Crypto** | Versioned `EncryptedBlob.keyId`, atomic `tabcron:keyinit:<ns>` lock, in-worker PBKDF2 unlock (`unlockWithPassphrase`), and `rotateKey()`. |
 | **Backpressure & Resilience** | `Promise.race` timeout preemption, jittered capped backoff, dead-letter callbacks (`onDeadLetter`), and `QuotaExceededError` self-healing. |
-| **Supply Chain & QA** | 2 minimal runtime deps (`cron-schedule`, `idb`), **0 `npm audit` CVEs**, 77 Vitest unit/integration tests, and 27 cross-browser Playwright E2E tests (Chromium, Firefox, WebKit) gated in GitHub Actions CI. |
+| **Supply Chain & QA** | 2 minimal runtime deps (`cron-schedule`, `idb`), **0 `npm audit` CVEs**, 78 Vitest unit/integration tests, and 30 cross-browser Playwright E2E tests (Chromium, Firefox, WebKit) gated in GitHub Actions CI. |
 
 ---
 

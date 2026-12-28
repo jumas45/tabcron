@@ -408,30 +408,36 @@ export class SchedulerEngine {
   }
 
   public async pauseJob(jobId: string): Promise<void> {
-    const job = await this.storage.getJob(jobId);
-    if (!job) throw new Error(`TabCron: Job "${jobId}" not found.`);
-    const now = this.now();
-    job.status = 'paused';
-    job.updatedAt = now;
-    await this.storage.putJob(job);
-    this.emit({ type: 'job:updated', jobId, status: 'paused', timestamp: now });
+    await this.withJobStateLock(jobId, async () => {
+      const job = await this.storage.getJob(jobId);
+      if (!job) throw new Error(`TabCron: Job "${jobId}" not found.`);
+      const now = this.now();
+      job.status = 'paused';
+      job.updatedAt = now;
+      await this.storage.putJob(job);
+      this.emit({ type: 'job:updated', jobId, status: 'paused', timestamp: now });
+    });
   }
 
   public async resumeJob(jobId: string): Promise<void> {
-    const job = await this.storage.getJob(jobId);
-    if (!job) throw new Error(`TabCron: Job "${jobId}" not found.`);
-    const now = this.now();
-    job.status = 'active';
-    job.consecutiveFailures = 0;
-    job.nextRunAt = computeNextRunAt(job.schedule, now);
-    job.updatedAt = now;
-    await this.storage.putJob(job);
-    this.emit({ type: 'job:updated', jobId, status: 'active', timestamp: now });
+    await this.withJobStateLock(jobId, async () => {
+      const job = await this.storage.getJob(jobId);
+      if (!job) throw new Error(`TabCron: Job "${jobId}" not found.`);
+      const now = this.now();
+      job.status = 'active';
+      job.consecutiveFailures = 0;
+      job.nextRunAt = computeNextRunAt(job.schedule, now);
+      job.updatedAt = now;
+      await this.storage.putJob(job);
+      this.emit({ type: 'job:updated', jobId, status: 'active', timestamp: now });
+    });
   }
 
   public async removeJob(jobId: string): Promise<void> {
-    await this.storage.deleteJob(jobId);
-    this.emit({ type: 'job:removed', jobId, timestamp: this.now() });
+    await this.withJobStateLock(jobId, async () => {
+      await this.storage.deleteJob(jobId);
+      this.emit({ type: 'job:removed', jobId, timestamp: this.now() });
+    });
   }
 
   public async triggerJob(jobId: string): Promise<void> {
@@ -530,11 +536,13 @@ export class SchedulerEngine {
         );
 
         if (plan.runsToExecute === 0) {
-          const latest = await this.storage.getJob(job.id);
-          if (!latest || latest.status !== 'active') return;
-          latest.nextRunAt = plan.nextRunAt;
-          latest.updatedAt = now;
-          await this.storage.putJob(latest);
+          await this.withJobStateLock(job.id, async () => {
+            const latest = await this.storage.getJob(job.id);
+            if (!latest || latest.status !== 'active') return;
+            latest.nextRunAt = plan.nextRunAt;
+            latest.updatedAt = now;
+            await this.storage.putJob(latest);
+          });
           return;
         }
 
@@ -553,21 +561,44 @@ export class SchedulerEngine {
     }
   }
 
+  private withJobStateLock<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
+    return LeaderElection.withExclusiveLock(
+      `tabcron:jobstate:${this.namespace}:${jobId}`,
+      fn,
+      this.hasLockManagerOverride ? this.lockManager : undefined
+    );
+  }
+
   private async executeJob(
-    job: StoredJobRecord,
+    initialJob: StoredJobRecord,
     opts: { isManual: boolean; nextRunAtAfterSuccess: number }
   ): Promise<void> {
-    const previousStatus = job.status;
     const lockResult = await LeaderElection.withJobLock(
-      job.id,
+      initialJob.id,
       async () => {
         const startedAt = this.now();
         const runId = generateRunId();
-        const attempt = (job.consecutiveFailures ?? 0) + 1;
 
-        job.status = 'running';
-        job.updatedAt = startedAt;
-        await this.storage.putJob(job);
+        // Atomically verify status and transition to 'running' under the short-lived state lock
+        // so a concurrent pauseJob() or removeJob() can never be overwritten.
+        const startState = await this.withJobStateLock(initialJob.id, async () => {
+          const fresh = await this.storage.getJob(initialJob.id);
+          if (!fresh) return null;
+          if (!opts.isManual && fresh.status !== 'active') return null;
+
+          const prevStatus = fresh.status;
+          const nextAttempt = (fresh.consecutiveFailures ?? 0) + 1;
+          fresh.status = 'running';
+          fresh.updatedAt = startedAt;
+          await this.storage.putJob(fresh);
+          return { job: fresh, previousStatus: prevStatus, attempt: nextAttempt };
+        });
+
+        if (!startState) {
+          return;
+        }
+
+        const { job, previousStatus, attempt } = startState;
 
         this.emit({
           type: 'job:started',
@@ -646,22 +677,29 @@ export class SchedulerEngine {
           await Promise.race([Promise.resolve().then(() => handler(ctx)), timeoutPromise]);
 
           const finishedAt = this.now();
-          const current = await this.storage.getJob(job.id);
-          if (!current) {
-            // Job was deleted while executing: do not resurrect it or leave orphan runs.
+          const committed = await this.withJobStateLock(job.id, async () => {
+            const current = await this.storage.getJob(job.id);
+            if (!current) {
+              // Job was deleted while executing: do not resurrect it or leave orphan runs.
+              return false;
+            }
+
+            const pausedDuringRun = current.status === 'paused';
+            current.status =
+              pausedDuringRun || (opts.isManual && previousStatus === 'paused')
+                ? 'paused'
+                : 'active';
+            current.lastRunAt = finishedAt;
+            current.consecutiveFailures = 0;
+            current.nextRunAt = opts.nextRunAtAfterSuccess;
+            current.updatedAt = finishedAt;
+            await this.withQuotaRecovery(() => this.storage.putJob(current));
+            return true;
+          });
+
+          if (!committed) {
             return;
           }
-
-          const pausedDuringRun = current.status === 'paused';
-          current.status =
-            pausedDuringRun || (opts.isManual && previousStatus === 'paused')
-              ? 'paused'
-              : 'active';
-          current.lastRunAt = finishedAt;
-          current.consecutiveFailures = 0;
-          current.nextRunAt = opts.nextRunAtAfterSuccess;
-          current.updatedAt = finishedAt;
-          await this.withQuotaRecovery(() => this.storage.putJob(current));
 
           await this.withQuotaRecovery(() =>
             this.storage.putRun({
@@ -692,34 +730,44 @@ export class SchedulerEngine {
               ? 'aborted'
               : 'error';
 
-          const current = await this.storage.getJob(job.id);
-          if (!current) {
+          const errorCommit = await this.withJobStateLock(job.id, async () => {
+            const current = await this.storage.getJob(job.id);
+            if (!current) {
+              return null;
+            }
+
+            const failures = (current.consecutiveFailures ?? 0) + 1;
+            const willRetry = failures <= current.maxRetries;
+            const pausedDuringRun = current.status === 'paused';
+
+            current.consecutiveFailures = failures;
+            current.lastRunAt = finishedAt;
+            current.updatedAt = finishedAt;
+
+            if (willRetry) {
+              const backoffMs = this.computeRetryDelayMs(
+                current.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS,
+                failures
+              );
+              current.status =
+                pausedDuringRun || (opts.isManual && previousStatus === 'paused')
+                  ? 'paused'
+                  : 'active';
+              current.nextRunAt = finishedAt + backoffMs;
+            } else {
+              current.status = pausedDuringRun ? 'paused' : 'failed';
+            }
+
+            await this.withQuotaRecovery(() => this.storage.putJob(current));
+            return { failures, willRetry };
+          });
+
+          if (!errorCommit) {
             return;
           }
 
-          const failures = (current.consecutiveFailures ?? 0) + 1;
-          const willRetry = failures <= current.maxRetries;
-          const pausedDuringRun = current.status === 'paused';
+          const { failures, willRetry } = errorCommit;
 
-          current.consecutiveFailures = failures;
-          current.lastRunAt = finishedAt;
-          current.updatedAt = finishedAt;
-
-          if (willRetry) {
-            const backoffMs = this.computeRetryDelayMs(
-              current.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS,
-              failures
-            );
-            current.status =
-              pausedDuringRun || (opts.isManual && previousStatus === 'paused')
-                ? 'paused'
-                : 'active';
-            current.nextRunAt = finishedAt + backoffMs;
-          } else {
-            current.status = pausedDuringRun ? 'paused' : 'failed';
-          }
-
-          await this.withQuotaRecovery(() => this.storage.putJob(current));
           await this.withQuotaRecovery(() =>
             this.storage.putRun({
               runId,

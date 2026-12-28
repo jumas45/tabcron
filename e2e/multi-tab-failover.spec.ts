@@ -234,4 +234,34 @@ test.describe('TabCron multi-tab E2E failover & encryption', () => {
     await page.getByTestId('btn-inspect-rot-job-1').click();
     await expect(page.getByTestId('encryption-inspector')).toContainText('keyId');
   });
+
+  test('preserves job row button DOM identity across rapid tick updates without detaching controls', async ({
+    page,
+  }) => {
+    await page.goto(demoUrl('stable_dom'));
+    await expect(page.getByTestId('leader-badge')).toHaveText('LEADER', { timeout: 10_000 });
+
+    await page.getByTestId('input-job-id').fill('stable-dom-job');
+    await page.getByTestId('input-job-name').fill('Stable DOM Job');
+    await page.getByTestId('select-handler').selectOption('agent-loop');
+    await page.getByTestId('input-interval-ms').fill('200');
+    await page.getByTestId('btn-schedule-job').click();
+
+    await expect(page.getByTestId('btn-toggle-stable-dom-job')).toBeVisible({ timeout: 5_000 });
+
+    // Capture a live DOM Element reference before rapid ticks occur
+    const toggleHandle = await page.getByTestId('btn-toggle-stable-dom-job').elementHandle();
+    expect(toggleHandle).not.toBeNull();
+
+    // Wait for at least 2 live executions to trigger multiple dashboard refreshes
+    await expect(async () => {
+      const text = await page.getByTestId('job-checkpoint-stable-dom-job').textContent();
+      const match = text?.match(/Step\s+(\d+)/i);
+      expect(match ? Number(match[1]) : 0).toBeGreaterThanOrEqual(2);
+    }).toPass({ timeout: 10_000 });
+
+    // The exact same button element must still be connected in the DOM (never detached/recreated)
+    const stillConnected = await toggleHandle!.evaluate((el) => el.isConnected);
+    expect(stillConnected).toBe(true);
+  });
 });

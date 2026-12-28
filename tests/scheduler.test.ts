@@ -317,4 +317,40 @@ describe('SchedulerEngine', () => {
     expect(observed.some((e) => e.type === 'job:started' && e.jobId === 'quick-1')).toBe(true);
     expect(observed.some((e) => e.type === 'job:completed' && e.jobId === 'quick-1')).toBe(true);
   });
+
+  it('never clobbers pauseJob when pause races with tick()/executeJob() start or finish transitions', async () => {
+    let runCount = 0;
+    engine.registerHandler('fast-loop', async () => {
+      runCount += 1;
+      await new Promise((r) => setTimeout(r, 2));
+    });
+
+    await engine.addJob({
+      id: 'race-pause-1',
+      name: 'Race Pause Job',
+      handler: 'fast-loop',
+      schedule: { type: 'interval', ms: 1_000 },
+    });
+
+    // Repeat across 20 concurrent tick + pause interleavings to catch microtask races
+    for (let i = 0; i < 20; i++) {
+      if (i > 0) {
+        await engine.resumeJob('race-pause-1');
+      }
+      currentTime += 1_000;
+
+      const tickPromise = engine.tick();
+      // Yield 0..2 microtasks to hit different windows between getJob -> withJobLock -> putJob('running')
+      for (let m = 0; m < i % 4; m++) {
+        await Promise.resolve();
+      }
+      const pausePromise = engine.pauseJob('race-pause-1');
+
+      await Promise.all([tickPromise, pausePromise]);
+
+      const after = await storage.getJob('race-pause-1');
+      expect(after?.status).toBe('paused');
+    }
+    expect(runCount).toBeGreaterThanOrEqual(0);
+  });
 });

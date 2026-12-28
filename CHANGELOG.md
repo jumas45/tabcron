@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Serialized `pauseJob()`, `resumeJob()`, `removeJob()`, and `executeJob()` start/finish status transitions under a short-lived namespaced per-job state lock (`tabcron:jobstate:<namespace>:<jobId>`) in `SchedulerEngine` so concurrent pause or delete operations can never be overwritten during a tick transition.
+- Prevented job action buttons in the TabCron Demo Console (`demo/main.ts`) from detaching during rapid job ticks by switching `renderJobs()` to keyed in-place DOM patching and coalescing concurrent `refreshDashboard()` updates.
+
 ## [1.0.0] - 2026-12-27
 
 ### Added

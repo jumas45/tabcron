@@ -246,7 +246,22 @@ async function main(): Promise<void> {
   const worker = await bootstrapWorker();
   const client = new TabCronClient({ namespace, worker });
 
-  async function refreshDashboard(): Promise<void> {
+  interface JobRowRefs {
+    row: HTMLDivElement;
+    nameEl: HTMLSpanElement;
+    metaEl: HTMLSpanElement;
+    statusPill: HTMLSpanElement;
+    cpPill: HTMLSpanElement;
+    encPill: HTMLSpanElement;
+    toggleBtn: HTMLButtonElement;
+    status: StoredJobRecord['status'];
+  }
+
+  const jobRows = new Map<string, JobRowRefs>();
+  let refreshPromise: Promise<void> | null = null;
+  let refreshQueued = false;
+
+  async function runRefreshOnce(): Promise<void> {
     const [status, jobs] = await Promise.all([client.getStatus(), client.listJobs()]);
     updateLeaderUI(status.isLeader);
 
@@ -273,116 +288,167 @@ async function main(): Promise<void> {
     }
   }
 
+  function refreshDashboard(): Promise<void> {
+    if (refreshPromise) {
+      refreshQueued = true;
+      return refreshPromise;
+    }
+
+    refreshPromise = (async () => {
+      try {
+        do {
+          refreshQueued = false;
+          await runRefreshOnce();
+        } while (refreshQueued);
+      } finally {
+        refreshPromise = null;
+      }
+    })();
+
+    return refreshPromise;
+  }
+
+  function createJobRow(jobId: string): JobRowRefs {
+    const row = document.createElement('div');
+    row.className = 'job-row';
+    row.dataset.testid = `job-row-${jobId}`;
+
+    const top = document.createElement('div');
+    top.className = 'job-row-top';
+
+    const titleGroup = document.createElement('div');
+    titleGroup.className = 'job-title-group';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'job-name';
+
+    const metaEl = document.createElement('span');
+    metaEl.className = 'job-meta';
+
+    titleGroup.append(nameEl, metaEl);
+
+    const badges = document.createElement('div');
+    badges.className = 'job-badges';
+
+    const statusPill = document.createElement('span');
+    statusPill.dataset.testid = `job-status-${jobId}`;
+
+    const cpPill = document.createElement('span');
+    cpPill.className = 'pill pill-neutral hidden';
+    cpPill.dataset.testid = `job-checkpoint-${jobId}`;
+
+    const encPill = document.createElement('span');
+    encPill.className = 'pill pill-neutral hidden';
+    encPill.textContent = 'Encrypted Payload';
+
+    badges.append(statusPill, cpPill, encPill);
+    top.append(titleGroup, badges);
+
+    const actions = document.createElement('div');
+    actions.className = 'job-row-actions';
+
+    const triggerBtn = document.createElement('button');
+    triggerBtn.type = 'button';
+    triggerBtn.className = 'btn btn-secondary btn-sm';
+    triggerBtn.dataset.testid = `btn-trigger-${jobId}`;
+    triggerBtn.textContent = 'Trigger Now';
+    triggerBtn.onclick = async () => {
+      await client.triggerJob(jobId);
+      await refreshDashboard();
+    };
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'btn btn-secondary btn-sm';
+    toggleBtn.dataset.testid = `btn-toggle-${jobId}`;
+
+    const refs: JobRowRefs = {
+      row,
+      nameEl,
+      metaEl,
+      statusPill,
+      cpPill,
+      encPill,
+      toggleBtn,
+      status: 'active',
+    };
+
+    toggleBtn.onclick = async () => {
+      if (refs.status === 'paused') {
+        await client.resumeJob(jobId);
+      } else {
+        await client.pauseJob(jobId);
+      }
+      await refreshDashboard();
+    };
+
+    const inspectBtn = document.createElement('button');
+    inspectBtn.type = 'button';
+    inspectBtn.className = 'btn btn-secondary btn-sm';
+    inspectBtn.dataset.testid = `btn-inspect-${jobId}`;
+    inspectBtn.textContent = 'Inspect IDB';
+    inspectBtn.onclick = async () => {
+      await inspectJobRaw(jobId);
+    };
+
+    const deleteBtn = document.createElement('button');
+    deleteBtn.type = 'button';
+    deleteBtn.className = 'btn btn-danger-ghost btn-sm';
+    deleteBtn.dataset.testid = `btn-delete-${jobId}`;
+    deleteBtn.textContent = 'Delete';
+    deleteBtn.onclick = async () => {
+      if (inspectedJobId === jobId) {
+        inspectedJobId = null;
+      }
+      await client.removeJob(jobId);
+      await refreshDashboard();
+    };
+
+    actions.append(triggerBtn, toggleBtn, inspectBtn, deleteBtn);
+    row.append(top, actions);
+    jobsListEl.append(row);
+    jobRows.set(jobId, refs);
+    return refs;
+  }
+
   function renderJobs(
     items: Array<{ job: StoredJobRecord; runCount: number; step: number | null }>
   ): void {
     jobsEmptyEl.classList.toggle('hidden', items.length > 0);
-    jobsListEl.innerHTML = '';
 
+    const activeIds = new Set<string>();
     for (const { job, runCount, step } of items) {
-      const row = document.createElement('div');
-      row.className = 'job-row';
-      row.dataset.testid = `job-row-${job.id}`;
+      activeIds.add(job.id);
+      const refs = jobRows.get(job.id) ?? createJobRow(job.id);
 
       const schedLabel =
         job.schedule.type === 'interval'
           ? `every ${job.schedule.ms}ms`
           : `cron "${job.schedule.expr}"`;
 
-      const top = document.createElement('div');
-      top.className = 'job-row-top';
+      refs.status = job.status;
+      refs.nameEl.textContent = job.name;
+      refs.metaEl.textContent = `${job.id} · ${job.handler} · ${schedLabel} · ${runCount} runs`;
 
-      const titleGroup = document.createElement('div');
-      titleGroup.className = 'job-title-group';
-
-      const nameEl = document.createElement('span');
-      nameEl.className = 'job-name';
-      nameEl.textContent = job.name;
-
-      const metaEl = document.createElement('span');
-      metaEl.className = 'job-meta';
-      metaEl.textContent = `${job.id} · ${job.handler} · ${schedLabel} · ${runCount} runs`;
-
-      titleGroup.append(nameEl, metaEl);
-
-      const badges = document.createElement('div');
-      badges.className = 'job-badges';
-
-      const statusPill = document.createElement('span');
-      statusPill.className = `pill status-${job.status}`;
-      statusPill.dataset.testid = `job-status-${job.id}`;
-      statusPill.textContent = job.status;
-      badges.append(statusPill);
+      refs.statusPill.className = `pill status-${job.status}`;
+      refs.statusPill.textContent = job.status;
 
       if (step !== null) {
-        const cpPill = document.createElement('span');
-        cpPill.className = 'pill pill-neutral';
-        cpPill.dataset.testid = `job-checkpoint-${job.id}`;
-        cpPill.textContent = `Step ${step}${job.encryptCheckpoints ? ' (AES-GCM)' : ''}`;
-        badges.append(cpPill);
+        refs.cpPill.textContent = `Step ${step}${job.encryptCheckpoints ? ' (AES-GCM)' : ''}`;
+        refs.cpPill.classList.remove('hidden');
+      } else {
+        refs.cpPill.classList.add('hidden');
       }
 
-      if (job.encryptPayload) {
-        const encPill = document.createElement('span');
-        encPill.className = 'pill pill-neutral';
-        encPill.textContent = 'Encrypted Payload';
-        badges.append(encPill);
+      refs.encPill.classList.toggle('hidden', !job.encryptPayload);
+      refs.toggleBtn.textContent = job.status === 'paused' ? 'Resume' : 'Pause';
+    }
+
+    for (const [id, refs] of jobRows.entries()) {
+      if (!activeIds.has(id)) {
+        refs.row.remove();
+        jobRows.delete(id);
       }
-
-      top.append(titleGroup, badges);
-
-      const actions = document.createElement('div');
-      actions.className = 'job-row-actions';
-
-      const triggerBtn = document.createElement('button');
-      triggerBtn.type = 'button';
-      triggerBtn.className = 'btn btn-secondary btn-sm';
-      triggerBtn.dataset.testid = `btn-trigger-${job.id}`;
-      triggerBtn.textContent = 'Trigger Now';
-      triggerBtn.onclick = async () => {
-        await client.triggerJob(job.id);
-        await refreshDashboard();
-      };
-
-      const toggleBtn = document.createElement('button');
-      toggleBtn.type = 'button';
-      toggleBtn.className = 'btn btn-secondary btn-sm';
-      toggleBtn.dataset.testid = `btn-toggle-${job.id}`;
-      toggleBtn.textContent = job.status === 'paused' ? 'Resume' : 'Pause';
-      toggleBtn.onclick = async () => {
-        if (job.status === 'paused') {
-          await client.resumeJob(job.id);
-        } else {
-          await client.pauseJob(job.id);
-        }
-        await refreshDashboard();
-      };
-
-      const inspectBtn = document.createElement('button');
-      inspectBtn.type = 'button';
-      inspectBtn.className = 'btn btn-secondary btn-sm';
-      inspectBtn.dataset.testid = `btn-inspect-${job.id}`;
-      inspectBtn.textContent = 'Inspect IDB';
-      inspectBtn.onclick = async () => {
-        await inspectJobRaw(job.id);
-      };
-
-      const deleteBtn = document.createElement('button');
-      deleteBtn.type = 'button';
-      deleteBtn.className = 'btn btn-danger-ghost btn-sm';
-      deleteBtn.dataset.testid = `btn-delete-${job.id}`;
-      deleteBtn.textContent = 'Delete';
-      deleteBtn.onclick = async () => {
-        if (inspectedJobId === job.id) {
-          inspectedJobId = null;
-        }
-        await client.removeJob(job.id);
-        await refreshDashboard();
-      };
-
-      actions.append(triggerBtn, toggleBtn, inspectBtn, deleteBtn);
-      row.append(top, actions);
-      jobsListEl.append(row);
     }
   }
 
