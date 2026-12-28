@@ -243,6 +243,25 @@ export class TabCronClient {
     return { isLeader: this.engine!.isLeader };
   }
 
+  public unlockWithPassphrase(
+    passphrase: string,
+    options?: Parameters<SchedulerEngine['unlockWithPassphrase']>[1]
+  ): Promise<{ keyId: string }> {
+    if (this.worker) {
+      return this.rpc('unlockWithPassphrase', { passphrase, options });
+    }
+    return this.engine!.unlockWithPassphrase(passphrase, options);
+  }
+
+  public rotateKey(
+    options?: Parameters<SchedulerEngine['rotateKey']>[0]
+  ): Promise<{ keyId: string }> {
+    if (this.worker) {
+      return this.rpc('rotateKey', { options });
+    }
+    return this.engine!.rotateKey(options);
+  }
+
   private rpc<M extends WorkerRpcMethod>(
     method: M,
     params: WorkerRpcMethodMap[M]['params']

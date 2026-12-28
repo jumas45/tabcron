@@ -7,7 +7,7 @@ import type {
 } from '../types';
 
 export const DEFAULT_DB_NAME = 'tabcron_db_v1';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 interface TabCronDBSchema extends DBSchema {
   jobs: {
@@ -37,6 +37,10 @@ interface TabCronDBSchema extends DBSchema {
   keys: {
     key: string;
     value: CryptoKey;
+  };
+  meta: {
+    key: string;
+    value: unknown;
   };
 }
 
@@ -79,6 +83,9 @@ export class TabCronStorage {
           }
           if (!db.objectStoreNames.contains('keys')) {
             db.createObjectStore('keys');
+          }
+          if (!db.objectStoreNames.contains('meta')) {
+            db.createObjectStore('meta');
           }
         },
         blocking: () => {
@@ -229,6 +236,23 @@ export class TabCronStorage {
   public async getKey(id: string): Promise<CryptoKey | undefined> {
     const db = await this.getDb();
     return db.get('keys', id);
+  }
+
+  // --- Metadata (PBKDF2 salts, active key IDs, etc.) ---
+
+  public async putMeta(key: string, value: unknown): Promise<void> {
+    const db = await this.getDb();
+    await db.put('meta', value, key);
+  }
+
+  public async getMeta<T = unknown>(key: string): Promise<T | undefined> {
+    const db = await this.getDb();
+    return (await db.get('meta', key)) as T | undefined;
+  }
+
+  public async deleteMeta(key: string): Promise<void> {
+    const db = await this.getDb();
+    await db.delete('meta', key);
   }
 
   public async close(): Promise<void> {

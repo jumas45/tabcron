@@ -7,8 +7,27 @@ export type JobSchedule =
 
 export interface EncryptedBlob {
   alg: 'AES-GCM';
+  keyId?: string;
   iv: Uint8Array;
   ciphertext: ArrayBuffer;
+}
+
+export interface UnlockPassphraseOptions {
+  /** Logical key identifier stored in EncryptedBlob.keyId. Defaults to "passphrase". */
+  keyId?: string;
+  /** PBKDF2 iteration count. Defaults to 310000. */
+  iterations?: number;
+  /** Whether to make this key the active encryption key for new writes. Defaults to true. */
+  makeActive?: boolean;
+}
+
+export interface RotateKeyOptions {
+  /** Custom key identifier for the newly rotated key. Defaults to an auto-generated ID. */
+  newKeyId?: string;
+  /** Optional passphrase/SSO secret to derive the rotated key in memory instead of persisting in IndexedDB. */
+  passphrase?: string;
+  /** PBKDF2 iteration count when `passphrase` is provided. Defaults to 310000. */
+  iterations?: number;
 }
 
 export interface JobDefinition<TPayload = unknown> {
@@ -107,4 +126,5 @@ export type TabCronEvent =
   | { type: 'job:failed'; jobId: string; runId: string; attempt: number; status: Exclude<JobRunStatus, 'success'>; error: string; willRetry: boolean; timestamp: number }
   | { type: 'job:recovered'; jobId: string; timestamp: number }
   | { type: 'job:updated'; jobId: string; status: JobStatus; timestamp: number }
-  | { type: 'job:removed'; jobId: string; timestamp: number };
+  | { type: 'job:removed'; jobId: string; timestamp: number }
+  | { type: 'crypto:key_rotated'; namespace: string; keyId: string; timestamp: number };

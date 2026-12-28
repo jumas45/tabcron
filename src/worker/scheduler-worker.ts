@@ -73,6 +73,19 @@ export function createSchedulerWorkerHost(
       }
       case 'getStatus':
         return { isLeader: engine.isLeader };
+      case 'unlockWithPassphrase': {
+        const p = req.params as {
+          passphrase: string;
+          options?: Parameters<SchedulerEngine['unlockWithPassphrase']>[1];
+        };
+        return engine.unlockWithPassphrase(p.passphrase, p.options);
+      }
+      case 'rotateKey': {
+        const p = req.params as
+          | { options?: Parameters<SchedulerEngine['rotateKey']>[0] }
+          | undefined;
+        return engine.rotateKey(p?.options);
+      }
       default:
         throw new Error(`TabCron Worker: Unknown RPC method "${String((req as { method: unknown }).method)}".`);
     }

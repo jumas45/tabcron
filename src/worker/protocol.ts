@@ -2,8 +2,10 @@ import type {
   JobDefinition,
   JobInput,
   JobRunRecord,
+  RotateKeyOptions,
   StoredJobRecord,
   TabCronEvent,
+  UnlockPassphraseOptions,
 } from '../types';
 
 export interface MessagePortLike {
@@ -28,6 +30,14 @@ export type WorkerRpcMethodMap = {
   getJob: { params: { jobId: string }; result: StoredJobRecord | undefined };
   getRuns: { params: { jobId: string; limit?: number }; result: JobRunRecord[] };
   getStatus: { params: undefined; result: TabCronStatus };
+  unlockWithPassphrase: {
+    params: { passphrase: string; options?: UnlockPassphraseOptions };
+    result: { keyId: string };
+  };
+  rotateKey: {
+    params: { options?: RotateKeyOptions } | undefined;
+    result: { keyId: string };
+  };
 };
 
 export type WorkerRpcMethod = keyof WorkerRpcMethodMap;

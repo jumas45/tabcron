@@ -10,8 +10,12 @@ export function isEncryptedBlob(value: unknown): value is EncryptedBlob {
     return false;
   }
   const candidate = value as Partial<EncryptedBlob>;
+  const validKeyId =
+    candidate.keyId === undefined ||
+    (typeof candidate.keyId === 'string' && candidate.keyId.length > 0);
   return (
     candidate.alg === AES_ALGORITHM &&
+    validKeyId &&
     candidate.iv instanceof Uint8Array &&
     candidate.iv.byteLength === IV_BYTE_LENGTH &&
     candidate.ciphertext instanceof ArrayBuffer
@@ -75,7 +79,11 @@ export class TabCronCrypto {
    * Encrypts any JSON-serializable value with AES-256-GCM and a fresh 12-byte random IV.
    * Returns native binary fields (Uint8Array + ArrayBuffer) for structured-clone IndexedDB storage.
    */
-  public async encryptJSON<T>(key: CryptoKey, data: T): Promise<EncryptedBlob> {
+  public async encryptJSON<T>(
+    key: CryptoKey,
+    data: T,
+    keyId?: string
+  ): Promise<EncryptedBlob> {
     const iv = crypto.getRandomValues(new Uint8Array(IV_BYTE_LENGTH));
     const plaintext = this.encoder.encode(JSON.stringify(data));
 
@@ -85,11 +93,9 @@ export class TabCronCrypto {
       plaintext
     );
 
-    return {
-      alg: AES_ALGORITHM,
-      iv,
-      ciphertext,
-    };
+    return keyId !== undefined
+      ? { alg: AES_ALGORITHM, keyId, iv, ciphertext }
+      : { alg: AES_ALGORITHM, iv, ciphertext };
   }
 
   /**

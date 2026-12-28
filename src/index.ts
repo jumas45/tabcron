@@ -38,6 +38,8 @@ export type {
   JobStatus,
   LeaderElectionOptions,
   MisfirePolicy,
+  RotateKeyOptions,
   StoredJobRecord,
   TabCronEvent,
+  UnlockPassphraseOptions,
 } from './types';

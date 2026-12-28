@@ -10,8 +10,10 @@ import type {
   JobInput,
   JobRunRecord,
   JobRunStatus,
+  RotateKeyOptions,
   StoredJobRecord,
   TabCronEvent,
+  UnlockPassphraseOptions,
 } from '../types';
 
 export interface SchedulerEngineOptions {
@@ -87,9 +89,10 @@ export class SchedulerEngine {
   private readonly handlers = new Map<string, JobHandler<any, any>>();
   private readonly listeners = new Set<EventListener>();
   private readonly activeControllers = new Set<AbortController>();
+  private readonly keyring = new Map<string, CryptoKey>();
 
+  private activeKeyId: string | null = null;
   private providedCryptoKey?: CryptoKey;
-  private cachedCryptoKey?: CryptoKey;
   private channel: BroadcastChannel | null = null;
   private disposed = false;
   private election: LeaderElection | null = null;
@@ -103,6 +106,10 @@ export class SchedulerEngine {
     this.lockManager = options.lockManager;
     this.hasLockManagerOverride = 'lockManager' in options;
     this.providedCryptoKey = options.cryptoKey;
+    if (options.cryptoKey) {
+      this.keyring.set('default', options.cryptoKey);
+      this.activeKeyId = 'default';
+    }
     this.now = options.now ?? (() => Date.now());
     this.random = options.random ?? (() => Math.random());
     this.tickIntervalMs = options.tickIntervalMs ?? DEFAULT_TICK_INTERVAL_MS;
@@ -216,6 +223,98 @@ export class SchedulerEngine {
     }
   }
 
+  /**
+   * Registers an in-memory CryptoKey under `keyId` without writing key material to IndexedDB.
+   */
+  public setEncryptionKey(
+    keyId: string,
+    key: CryptoKey,
+    options?: { makeActive?: boolean }
+  ): void {
+    this.keyring.set(keyId, key);
+    if (options?.makeActive !== false) {
+      this.activeKeyId = keyId;
+    }
+  }
+
+  /**
+   * Derives a non-extractable AES-256-GCM key from `passphrase` in memory (never persisting
+   * the passphrase or derived key to IndexedDB; only the random PBKDF2 salt is persisted in `meta`).
+   */
+  public async unlockWithPassphrase(
+    passphrase: string,
+    options: UnlockPassphraseOptions = {}
+  ): Promise<{ keyId: string }> {
+    const keyId = options.keyId ?? 'passphrase';
+    const saltMetaKey = `tabcron:salt:${this.namespace}:${keyId}`;
+
+    const salt = await LeaderElection.withExclusiveLock(
+      `tabcron:saltinit:${this.namespace}:${keyId}`,
+      async () => {
+        const existing = await this.storage.getMeta<Uint8Array>(saltMetaKey);
+        if (existing instanceof Uint8Array && existing.byteLength > 0) {
+          return existing;
+        }
+        const fresh = TabCronCrypto.generateSalt();
+        await this.storage.putMeta(saltMetaKey, fresh);
+        return fresh;
+      },
+      this.hasLockManagerOverride ? this.lockManager : undefined
+    );
+
+    const key = await TabCronCrypto.deriveKeyFromPassphrase(
+      passphrase,
+      salt,
+      options.iterations
+    );
+
+    this.keyring.set(keyId, key);
+    if (options.makeActive !== false) {
+      this.activeKeyId = keyId;
+    }
+
+    return { keyId };
+  }
+
+  /**
+   * Rotates the active encryption key while keeping previous keys accessible for decrypting
+   * existing jobs and checkpoints.
+   */
+  public async rotateKey(options: RotateKeyOptions = {}): Promise<{ keyId: string }> {
+    const now = this.now();
+    const newKeyId =
+      options.newKeyId ?? `k_${now}_${Math.random().toString(36).slice(2, 8)}`;
+
+    if (options.passphrase !== undefined) {
+      await this.unlockWithPassphrase(options.passphrase, {
+        keyId: newKeyId,
+        iterations: options.iterations,
+        makeActive: true,
+      });
+    } else {
+      await LeaderElection.withExclusiveLock(
+        `tabcron:keyinit:${this.namespace}`,
+        async () => {
+          const generated = await TabCronCrypto.generateKey();
+          await this.storage.putKey(this.storageKeyName(newKeyId), generated);
+          await this.storage.putMeta(this.activeKeyMetaName(), newKeyId);
+          this.keyring.set(newKeyId, generated);
+          this.activeKeyId = newKeyId;
+        },
+        this.hasLockManagerOverride ? this.lockManager : undefined
+      );
+    }
+
+    this.emit({
+      type: 'crypto:key_rotated',
+      namespace: this.namespace,
+      keyId: newKeyId,
+      timestamp: now,
+    });
+
+    return { keyId: newKeyId };
+  }
+
   public async addJob<TPayload = unknown>(
     input: JobInput<TPayload>
   ): Promise<JobDefinition<TPayload>> {
@@ -225,8 +324,8 @@ export class SchedulerEngine {
 
     let storedPayload: unknown = input.payload;
     if (input.encryptPayload && input.payload !== undefined) {
-      const key = await this.getOrCreateCryptoKey();
-      storedPayload = await this.cryptoHelper.encryptJSON(key, input.payload);
+      const { keyId, key } = await this.getActiveEncryptionKey();
+      storedPayload = await this.cryptoHelper.encryptJSON(key, input.payload, keyId);
     }
 
     const record: StoredJobRecord = {
@@ -459,7 +558,7 @@ export class SchedulerEngine {
 
           let payload: unknown = job.payload;
           if (isEncryptedBlob(job.payload)) {
-            const key = await this.getOrCreateCryptoKey();
+            const key = await this.resolveDecryptionKey(job.payload.keyId);
             payload = await this.cryptoHelper.decryptJSON(key, job.payload);
           }
 
@@ -473,7 +572,7 @@ export class SchedulerEngine {
               const cp = await this.storage.getCheckpoint(job.id);
               if (!cp) return null;
               if (cp.encrypted && isEncryptedBlob(cp.state)) {
-                const key = await this.getOrCreateCryptoKey();
+                const key = await this.resolveDecryptionKey(cp.state.keyId);
                 return this.cryptoHelper.decryptJSON<TState>(key, cp.state as EncryptedBlob);
               }
               return cp.state as TState;
@@ -482,8 +581,8 @@ export class SchedulerEngine {
               const encrypted = Boolean(job.encryptCheckpoints);
               let storedState: unknown = state;
               if (encrypted) {
-                const key = await this.getOrCreateCryptoKey();
-                storedState = await this.cryptoHelper.encryptJSON(key, state);
+                const { keyId, key } = await this.getActiveEncryptionKey();
+                storedState = await this.cryptoHelper.encryptJSON(key, state, keyId);
               }
               await this.storage.putCheckpoint({
                 jobId: job.id,
@@ -620,32 +719,73 @@ export class SchedulerEngine {
     return Math.max(0, Math.round(capped * jitterMultiplier));
   }
 
-  private async getOrCreateCryptoKey(): Promise<CryptoKey> {
-    if (this.providedCryptoKey) {
-      return this.providedCryptoKey;
-    }
-    if (this.cachedCryptoKey) {
-      return this.cachedCryptoKey;
+  private storageKeyName(keyId: string): string {
+    return keyId === 'default'
+      ? `tabcron:key:${this.namespace}`
+      : `tabcron:key:${this.namespace}:${keyId}`;
+  }
+
+  private activeKeyMetaName(): string {
+    return `tabcron:active-key:${this.namespace}`;
+  }
+
+  private async getActiveEncryptionKey(): Promise<{ keyId: string; key: CryptoKey }> {
+    if (this.activeKeyId) {
+      const memKey = this.keyring.get(this.activeKeyId);
+      if (memKey) {
+        return { keyId: this.activeKeyId, key: memKey };
+      }
     }
 
-    const keyId = `tabcron:key:${this.namespace}`;
     return LeaderElection.withExclusiveLock(
       `tabcron:keyinit:${this.namespace}`,
       async () => {
-        if (this.cachedCryptoKey) {
-          return this.cachedCryptoKey;
+        if (this.activeKeyId) {
+          const memKey = this.keyring.get(this.activeKeyId);
+          if (memKey) {
+            return { keyId: this.activeKeyId, key: memKey };
+          }
         }
-        const existing = await this.storage.getKey(keyId);
+
+        const storedActiveId =
+          (await this.storage.getMeta<string>(this.activeKeyMetaName())) ?? 'default';
+        const storageName = this.storageKeyName(storedActiveId);
+        const existing = await this.storage.getKey(storageName);
         if (existing) {
-          this.cachedCryptoKey = existing;
-          return existing;
+          this.keyring.set(storedActiveId, existing);
+          this.activeKeyId = storedActiveId;
+          return { keyId: storedActiveId, key: existing };
         }
+
         const generated = await TabCronCrypto.generateKey();
-        await this.storage.putKey(keyId, generated);
-        this.cachedCryptoKey = generated;
-        return generated;
+        await this.storage.putKey(storageName, generated);
+        await this.storage.putMeta(this.activeKeyMetaName(), storedActiveId);
+        this.keyring.set(storedActiveId, generated);
+        this.activeKeyId = storedActiveId;
+        return { keyId: storedActiveId, key: generated };
       },
       this.hasLockManagerOverride ? this.lockManager : undefined
+    );
+  }
+
+  private async resolveDecryptionKey(blobKeyId?: string): Promise<CryptoKey> {
+    const keyId = blobKeyId ?? 'default';
+    const inMemory = this.keyring.get(keyId);
+    if (inMemory) {
+      return inMemory;
+    }
+    if (keyId === 'default' && this.providedCryptoKey) {
+      return this.providedCryptoKey;
+    }
+
+    const stored = await this.storage.getKey(this.storageKeyName(keyId));
+    if (stored) {
+      this.keyring.set(keyId, stored);
+      return stored;
+    }
+
+    throw new Error(
+      `TabCron: Encryption key "${keyId}" is not loaded. Unlock it with unlockWithPassphrase() or setEncryptionKey().`
     );
   }
 
