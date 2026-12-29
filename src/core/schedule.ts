@@ -50,8 +50,9 @@ export function evaluateDueSchedule(
   const maxCatchUpRuns = Math.max(1, options.maxCatchUpRuns ?? 10);
   const nextRunAt = computeNextRunAt(schedule, now);
 
-  // Within normal timer jitter grace window -> execute once as scheduled.
-  if (now - scheduledAt <= misfireGraceMs) {
+  // Within normal timer jitter grace window -> execute once as scheduled. catch_up counts exactly
+  // instead: with short intervals, several occurrences can be due inside the grace window.
+  if (misfirePolicy !== 'catch_up' && now - scheduledAt <= misfireGraceMs) {
     return { runsToExecute: 1, nextRunAt };
   }
 

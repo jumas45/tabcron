@@ -75,6 +75,13 @@ describe('schedule evaluator', () => {
     expect(plan.nextRunAt).toBe(Date.UTC(2026, 11, 27, 8, 6, 0));
   });
 
+  it('counts every due occurrence for catch_up even inside the misfire grace window', () => {
+    const plan = evaluateDueSchedule({ type: 'interval', ms: 1_000 }, 4_000, 5_000, 'catch_up', {
+      misfireGraceMs: 1_000,
+    });
+    expect(plan.runsToExecute).toBe(2);
+  });
+
   it('catches up missed occurrences up to maxCatchUpRuns when misfirePolicy is catch_up', () => {
     const scheduledAt = Date.UTC(2026, 11, 27, 8, 0, 0);
     const now = Date.UTC(2026, 11, 27, 8, 4, 10); // due at 08:00, 08:01, 08:02, 08:03, 08:04 -> 5 runs

@@ -15,3 +15,4 @@ To add a new ADR, copy [`0000-template.md`](./0000-template.md) to the next numb
 | [0007](./0007-enterprise-key-rotation-observability-and-cross-browser-ci.md) | Enterprise Key Rotation, Observability, Quota Recovery, and Cross-Browser CI | Accepted | 2026-12-27 |
 | [0008](./0008-v1-stable-api-and-agentic-reference-examples.md) | Promote TabCron to v1.0.0 Stable API and Ship Agentic AI Reference Examples | Accepted | 2026-12-27 |
 | [0009](./0009-v2-namespaced-idb-v4-fenced-dispatch-and-passphrase-vault.md) | v2.0.0 Namespaced IndexedDB v4, Non-Blocking Fenced Dispatch, and Verified Passphrase Vault | Accepted | 2026-12-28 |
+| [0010](./0010-queued-dispatch-key-preflight-and-crash-accounting.md) | Queued Dispatch, Key Preflight, and Separate Crash Accounting | Accepted | 2026-12-29 |
