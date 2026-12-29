@@ -16,4 +16,4 @@ To add a new ADR, copy [`0000-template.md`](./0000-template.md) to the next numb
 | [0008](./0008-v1-stable-api-and-agentic-reference-examples.md) | Promote TabCron to v1.0.0 Stable API and Ship Agentic AI Reference Examples | Accepted | 2026-12-27 |
 | [0009](./0009-v2-namespaced-idb-v4-fenced-dispatch-and-passphrase-vault.md) | v2.0.0 Namespaced IndexedDB v4, Non-Blocking Fenced Dispatch, and Verified Passphrase Vault | Accepted | 2026-12-28 |
 | [0010](./0010-queued-dispatch-key-preflight-and-crash-accounting.md) | Queued Dispatch, Key Preflight, and Separate Crash Accounting | Accepted | 2026-12-29 |
-| [0011](./0011-idb-v5-namespace-keys-and-legacy-migration.md) | IndexedDB v5 Namespace Keys and Legacy Migration | Accepted | 2026-12-29 |
+| [0011](./0011-idb-v5-namespace-keys.md) | IndexedDB v5 Namespace Keys | Accepted | 2026-12-29 |
