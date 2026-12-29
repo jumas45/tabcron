@@ -11,12 +11,16 @@ import {
   type ResearchAgentCheckpoint,
 } from './agents/research-agent';
 import type { ComplianceBrainCheckpoint } from './agents/compliance-brain';
+import type { IssueWatchCheckpoint } from './agents/issue-watcher';
+import { initLivePanel, readLiveSettings } from './soak/panel';
 import type { StudioCheckpointUpdate } from './worker';
 
 const params = new URLSearchParams(window.location.search);
 const namespace = params.get('ns') || 'agent-studio';
 const dbName = params.get('db') || 'tabcron_studio_v1';
 const tickIntervalMs = Math.max(50, Number(params.get('tick') || '200'));
+
+const liveSettings = readLiveSettings(params);
 
 const inspectionStorage = new TabCronStorage(dbName);
 
@@ -83,6 +87,7 @@ const complianceRawIdbEl = document.getElementById('compliance-raw-idb')!;
 namespaceLabelEl.textContent = namespace;
 
 let electionActive = true;
+let livePanel: Awaited<ReturnType<typeof initLivePanel>> | null = null;
 const seenEventKeys = new Set<string>();
 const seenEventOrder: string[] = [];
 
@@ -368,6 +373,8 @@ function handleCheckpointUpdate(update: StudioCheckpointUpdate): void {
     renderResearchCheckpoint(update.checkpoint as ResearchAgentCheckpoint);
   } else if (update.jobId === 'compliance-brain') {
     renderComplianceCheckpoint(update.checkpoint as ComplianceBrainCheckpoint);
+  } else if (update.jobId === 'issue-watch') {
+    livePanel?.showCheckpoint(update.checkpoint as IssueWatchCheckpoint);
   }
 }
 
@@ -383,7 +390,13 @@ async function bootstrapWorker(): Promise<Worker> {
       }
     };
     worker.addEventListener('message', onMsg);
-    worker.postMessage({ kind: 'bootstrap', namespace, dbName, tickIntervalMs });
+    worker.postMessage({
+      kind: 'bootstrap',
+      namespace,
+      dbName,
+      tickIntervalMs,
+      live: { pauseMs: liveSettings.pauseMs, heartbeatMs: liveSettings.heartbeatMs },
+    });
   });
   return worker;
 }
@@ -433,9 +446,11 @@ async function main(): Promise<void> {
   btnToggleElection.addEventListener('click', async () => {
     if (electionActive) {
       electionActive = false;
+      worker.postMessage({ kind: 'studio:election', active: false });
       await client.stop();
     } else {
       electionActive = true;
+      worker.postMessage({ kind: 'studio:election', active: true });
       await client.start();
     }
     const status = await client.getStatus();
@@ -574,6 +589,12 @@ async function main(): Promise<void> {
   });
 
   await client.start();
+  livePanel = await initLivePanel({ client, namespace, dbName, settings: liveSettings });
+  const liveCheckpoint = await inspectionStorage.getCheckpoint('issue-watch', namespace);
+  if (liveCheckpoint) {
+    livePanel.showCheckpoint(liveCheckpoint.state as IssueWatchCheckpoint);
+    switchTab('research');
+  }
   const status = await client.getStatus();
   updateLeaderUI(status.isLeader);
   await refreshStorageEstimate();

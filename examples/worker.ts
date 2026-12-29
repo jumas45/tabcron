@@ -19,21 +19,36 @@ import {
   type ComplianceBrainPayload,
 } from './agents/compliance-brain';
 
+import {
+  runIssueWatch,
+  type IssueWatchCheckpoint,
+  type IssueWatchPayload,
+} from './agents/issue-watcher';
+import { SoakLog } from './soak/log';
+
 interface BootstrapMessage {
   kind: 'bootstrap';
   namespace: string;
   dbName: string;
   tickIntervalMs: number;
+  /** Live demo settings. The page shortens them for automated tests. */
+  live: { pauseMs: number; heartbeatMs: number };
 }
 
 export interface StudioCheckpointUpdate {
   kind: 'studio:checkpoint';
-  jobId: 'portal-copilot' | 'research-agent' | 'compliance-brain';
-  checkpoint: PortalCopilotCheckpoint | ResearchAgentCheckpoint | ComplianceBrainCheckpoint;
+  jobId: 'portal-copilot' | 'research-agent' | 'compliance-brain' | 'issue-watch';
+  checkpoint:
+    | PortalCopilotCheckpoint
+    | ResearchAgentCheckpoint
+    | ComplianceBrainCheckpoint
+    | IssueWatchCheckpoint;
 }
 
 let host: SchedulerWorkerHost | null = null;
 let studioChannel: BroadcastChannel | null = null;
+/** False while the user has taken this tab out of the election, so it is not counted as awake. */
+let inElection = true;
 
 function broadcastCheckpoint(update: StudioCheckpointUpdate): void {
   self.postMessage(update);
@@ -41,6 +56,10 @@ function broadcastCheckpoint(update: StudioCheckpointUpdate): void {
 }
 
 self.addEventListener('message', (event: MessageEvent) => {
+  if (event.data?.kind === 'studio:election') {
+    inElection = Boolean(event.data.active);
+    return;
+  }
   const data = event.data as BootstrapMessage | undefined;
   if (!data || data.kind !== 'bootstrap' || host) {
     return;
@@ -111,6 +130,40 @@ self.addEventListener('message', (event: MessageEvent) => {
       }
     }
   );
+
+  // Use Case 02, live data: checks real GitHub repositories and logs every run independently
+  // of TabCron, so the health check can tell whether TabCron lost or repeated one.
+  const tabId = crypto.randomUUID();
+  const soakLog = new SoakLog(`${data.dbName}_soak`, data.live.heartbeatMs * 3);
+  host.registerHandler<IssueWatchPayload, IssueWatchCheckpoint>('issue-watch', async (ctx) => {
+    await soakLog.runStarted({
+      runId: ctx.runId,
+      tabId,
+      attempt: ctx.attempt,
+      startedAt: Date.now(),
+    });
+    try {
+      await runIssueWatch(ctx, {
+        fetch: (url, init) => fetch(url, init),
+        pauseMs: data.live.pauseMs,
+      });
+      await soakLog.runEnded(ctx.runId, 'ok', Date.now());
+    } catch (err) {
+      const outcome = ctx.signal.aborted ? 'interrupted' : 'error';
+      await soakLog.runEnded(ctx.runId, outcome, Date.now());
+      throw err;
+    }
+    const checkpoint = await ctx.getCheckpoint();
+    if (checkpoint) {
+      broadcastCheckpoint({ kind: 'studio:checkpoint', jobId: 'issue-watch', checkpoint });
+    }
+  });
+  const beat = () => {
+    if (!inElection) return;
+    void soakLog.heartbeat(tabId, Date.now()).catch((err) => console.warn(err));
+  };
+  beat();
+  setInterval(beat, data.live.heartbeatMs);
 
   self.postMessage({ kind: 'bootstrapped' });
 });

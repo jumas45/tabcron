@@ -232,6 +232,24 @@
               >
             </div>
 
+            <fieldset class="mode-switch">
+              <legend>Data</legend>
+              <label class="checkbox-label">
+                <input type="radio" name="research-mode" value="sample" checked />
+                <span>Sample data, instant and offline</span>
+              </label>
+              <label class="checkbox-label">
+                <input
+                  type="radio"
+                  name="research-mode"
+                  value="live"
+                  data-testid="radio-research-live"
+                />
+                <span>Live GitHub data, for a test over several days</span>
+              </label>
+            </fieldset>
+
+            <div id="research-sample-view">
             <div class="control-block">
               <div class="form-row two-col-wide">
                 <div class="field">
@@ -297,6 +315,72 @@
                 data-testid="research-memo"
                 class="memo-box"
               >Launch the pipeline to synthesize an encrypted, checkpointed executive research memo.</pre>
+            </div>
+            </div>
+
+            <div id="research-live-view" class="hidden">
+              <div class="control-block">
+                <div class="form-row two-col-wide">
+                  <div class="field">
+                    <label for="input-live-repos">Public GitHub Repositories (up to 5)</label>
+                    <input
+                      id="input-live-repos"
+                      data-testid="input-live-repos"
+                      type="text"
+                      value="nodejs/node, vitejs/vite, microsoft/TypeScript"
+                      spellcheck="false"
+                    />
+                  </div>
+                  <div class="field field-align-end action-row">
+                    <button
+                      type="button"
+                      id="btn-live-start"
+                      data-testid="btn-live-start"
+                      class="btn btn-primary"
+                    >
+                      Start Watching
+                    </button>
+                    <button
+                      type="button"
+                      id="btn-live-stop"
+                      data-testid="btn-live-stop"
+                      class="btn btn-secondary"
+                      disabled
+                    >
+                      Stop
+                    </button>
+                  </div>
+                </div>
+                <p class="panel-desc">
+                  Checks for new and updated issues every 10 minutes, without a login. Restarting
+                  clears the results below.
+                </p>
+                <p id="live-message" class="live-message" role="status"></p>
+              </div>
+
+              <div class="output-block">
+                <div class="output-header">
+                  <h3>Health Check</h3>
+                  <span id="live-verdict" data-testid="live-verdict" class="pill pill-neutral"
+                    >Not started</span
+                  >
+                </div>
+                <p id="live-summary" data-testid="live-summary" class="digest-banner"></p>
+                <ul id="live-checks" data-testid="live-checks" class="check-list"></ul>
+                <button type="button" id="btn-live-copy" class="btn btn-secondary btn-sm" disabled>
+                  Copy Report
+                </button>
+              </div>
+
+              <div class="output-block">
+                <div class="output-header">
+                  <h3>Issue Changes</h3>
+                  <code id="live-changes-meta" data-testid="live-changes-meta" class="mono-meta"
+                    >idle</code
+                  >
+                </div>
+                <div id="live-changes" data-testid="live-changes" class="records-list"></div>
+              </div>
             </div>
           </article>
 
