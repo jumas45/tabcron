@@ -7,12 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-29
+
+### Breaking Changes
+- **`setEncryptionKey()` argument order:** changed from `(keyId, key, options)` to `(key, keyId, makeActive)`.
+- **Non-blocking `SchedulerEngine.tick()`:** `tick()` now scans and dispatches due jobs independently into an engine-wide bounded concurrency pool without awaiting slow handlers; call `await engine.waitForIdle()` to drain in-flight jobs in tests or shutdown flows (see ADR `0009`).
+- **Reload-safe `addJob()`:** Calling `addJob()` with an existing `id` in the same namespace now preserves live `status`, unchanged `nextRunAt`, `lastRunAt`, and `consecutiveFailures` across page reloads. Pass `overwrite: true` to explicitly reset them.
+- **Namespace isolation:** every namespace now has its own default database, and all queries and recovery sweeps are scoped to the engine's namespace.
+- **IndexedDB schema v5:** jobs and checkpoints are keyed by `[namespace, jobId]`. Databases from earlier versions are discarded, not migrated.
+- `TabCronStorage` methods that take a job ID accept an optional `namespace`, and throw if they are called without one and the ID exists in several.
+- `triggerJob()` rejects when the job's key is locked instead of resolving without running.
+- `triggerJob()` rejects when the job is already running instead of resolving without running (`H07`).
+- **`stop()` ends runs immediately:** a run whose handler had not finished is treated as interrupted and runs again, even if the handler then returns normally (`J05`).
+
 ### Added
 - `allowDeviceKey` option on `rotateKey()`.
 - `npm run check:docs`, also run in CI: checks `docs/CLAIMS.md` and runs the README samples against the packed library.
 - `maxCrashRecoveries` engine option: how many consecutive tab closures or crashes a job survives before it is dead-lettered (default: `maxRetries`, minimum 1).
+- `SchedulerEngine.waitForIdle()`, `LeaderElection.acquireJobLock()`, `defaultDbNameForNamespace()`, and `DEFAULT_PBKDF2_ITERATIONS` (`600_000` per OWASP PBKDF2-HMAC-SHA256 guidance).
+- Re-exported `TabCronStorage`, `DEFAULT_DB_NAME`, `defaultDbNameForNamespace`, and `TabCronCrypto` from the `tabcron/worker` entry point so README worker snippets compile directly.
+- Automatic deduplicated cross-tab `BroadcastChannel` event forwarding inside `TabCronClient.subscribe()` for standby tabs.
+- `prepare` and `prepublishOnly` scripts in `package.json` for reliable GitHub and npm installs.
+- 26-test adversarial review verification suite (`tests/review-findings.test.ts`, F01–F26) and ADR `0009`.
 
 ### Fixed
+- Calling `stop()` right after `start()` no longer leaks the leader lock, which blocked every tab until the first one closed (`J01`). An engine stopped during promotion no longer acts as leader (`J02`), and `LeaderElection` can restart straight away (`J03`).
+- A stopped engine no longer fails, times out, or dead-letters a run (`J04`), or changes a job's schedule (`J06`).
+- The first scan after `stop()` and `start()` is no longer skipped (`J16`).
+- All key changes in a namespace share one lock and one transaction, so tabs cannot undo or half-apply each other's changes (`J07`, `J08`, `J09`, `J23`).
+- A passphrase key can no longer replace a key the app supplied (`J15`), and a locked checkpoint always defers the job (`J12`).
+- Running out of space only prunes the history of the namespace that hit the limit (`J10`).
+- Manual runs of paused or failed jobs never put them back on schedule (`J11`, `J14`, `J17`).
+- `TabCronStorage` queries for `default` find records stored without a namespace (`J13`).
+- A `skip` job interrupted by `stop()` finishes that occurrence later (`J18`).
+- The job lock is held until a stopped or timed-out run has saved its state, as a second safeguard against another tab acting on a half-finished run (`J28`).
+- A handler that failed just before `stop()` is still recorded as failed (`tests/review-gemini-2.test.ts`, R5).
+- A generated device key never reuses the ID of a passphrase or supplied key (`J26`), and the key mode and active key are always read together (`J27`).
+- A disposed engine refuses manual runs (`J25`), and `dispose()` also waits for scans in progress (`J24`).
+- `dispose()` waits for interrupted runs to save their state (`J21`) and never lets another tab overlap a handler that is still running (`J19`).
 - A locked encryption key now defers a job before its handler starts, so a locked vault no longer re-runs side effects on every tick (`G01`).
 - After another tab rotates the passphrase, the leader keeps writing with the passphrase key it already holds until the new one is unlocked there (`G02`).
 - Due jobs queue for free slots, so locked or hung jobs no longer starve healthy ones (`G03`, `G04`) and `skip` jobs waiting for a slot are no longer dropped (`G05`).
@@ -21,45 +53,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The leader looks for jobs orphaned by other tabs every 30 seconds, not only when it is elected (`G18`).
 - `stop()` cancels runs that are still starting (`G19`).
 - Timing set by `addJob()` or `resumeJob()` during a run is kept when the run finishes (`G21`).
-
 - The same job ID can now exist in several namespaces that share one `TabCronStorage` without overwriting jobs or exposing checkpoints and run history (`G07`, `G08`).
 - Namespaces such as `team/a` and `team_a` no longer share a default database (`G09`).
-
 - `rotateKey()` without a passphrase no longer moves a passphrase or caller-supplied key to a key stored on disk (`G13`).
 - A key set with `setEncryptionKey()` is used for new writes even when a stored key exists (`G14`).
 - Unlocking an older key with `makeActive: false` no longer blocks new encrypted writes (`G15`).
 - `rotateKey()` refuses a key ID that already exists instead of destroying the old key (`G16`).
 - The README Quick Start no longer waits for Firefox's storage permission prompt before starting the scheduler.
 - `subscribe()` delivers each event once, whichever copy arrives first (`G20`).
-
-### Changed
-- **IndexedDB schema v5:** jobs and checkpoints are keyed by `[namespace, jobId]`. Databases from earlier versions are discarded, not migrated.
-- `TabCronStorage` methods that take a job ID accept an optional `namespace`, and throw if they are called without one and the ID exists in several.
-- `triggerJob()` rejects when the job's key is locked instead of resolving without running.
-- Updated `AGENTS.md` with mandatory full verification commands, pre-code invariants, 10-point failure checklist, `docs/CLAIMS.md` proof rules, independent review policy, and Definition of Done report template.
-
-## [2.0.0] - 2026-12-28
-
-### Breaking Changes
-- **`setEncryptionKey()` argument order:** changed from `(keyId, key, options)` to `(key, keyId, makeActive)`. This entry was missing when 2.0.0 was released.
-- **Non-blocking `SchedulerEngine.tick()`:** `tick()` now scans and dispatches due jobs independently into an engine-wide bounded concurrency pool without awaiting slow handlers; call `await engine.waitForIdle()` to drain in-flight jobs in tests or shutdown flows (see ADR `0009`).
-- **Reload-safe `addJob()`:** Calling `addJob()` with an existing `id` in the same namespace now preserves live `status`, unchanged `nextRunAt`, `lastRunAt`, and `consecutiveFailures` across page reloads. Pass `overwrite: true` to explicitly reset them.
-- **IndexedDB v4 Namespace Isolation:** Upgraded IndexedDB schema to v4 (`namespace` index on `jobs`), defaulted non-`"default"` namespaces to isolated DB names (`defaultDbNameForNamespace`), and scoped all queries and recovery sweeps strictly to the engine's namespace.
-
-### Added
-- `SchedulerEngine.waitForIdle()`, `LeaderElection.acquireJobLock()`, `defaultDbNameForNamespace()`, and `DEFAULT_PBKDF2_ITERATIONS` (`600_000` per OWASP PBKDF2-HMAC-SHA256 guidance).
-- Re-exported `TabCronStorage`, `DEFAULT_DB_NAME`, `defaultDbNameForNamespace`, and `TabCronCrypto` from the `tabcron/worker` entry point so README worker snippets compile directly.
-- Automatic deduplicated cross-tab `BroadcastChannel` event forwarding inside `TabCronClient.subscribe()` for standby tabs.
-- `prepare` and `prepublishOnly` scripts in `package.json` for reliable GitHub and npm installs.
-- 26-test adversarial review verification suite (`tests/review-findings.test.ts`, F01–F26) and ADR `0009`.
-
-### Fixed
+- A failure or crash partway through `catch_up` keeps the remaining occurrences, and a late scan no longer drops the retry of a `skip` job (`H01`, `H02`, `H03`).
+- Namespaces, job IDs, and key IDs that contain a colon no longer share locks, channels, or encryption keys (`H05`, `H06`).
 - Decoupled per-job dispatch from `tick()` so slow jobs never stall subsequent ticks (`F01`) or cause false `scheduler:woke` drift alerts (`F22`).
 - Fixed `stop()` queued-job cancellation (`F02`), rechecked `nextRunAt <= scheduledAt` under `withJobStateLock` (`F03`), and guarded `stop()` → `start()` election teardown by election instance identity (`F04`).
 - Held per-job Web Locks via `acquireJobLock()` until timed-out zombie handlers settle (`F08`), and fenced `saveCheckpoint()`, `clearCheckpoint()`, and status commits by `activeRunId` (`F09`, `F10`).
 - Exempted clean `stop()` / leader-loss aborts from failure counts and dead-lettering (`F11`), halted `catch_up` loops on first failure to honor retry backoff (`F12`), isolated `putRun()` history errors from succeeded job commits (`F13`), bounded repeated crash-recovery loops by `maxRetries` (`F14`), and restored crashed manual triggers of paused jobs back to `paused` (`F15`).
 - Added AES-GCM passphrase verifier checks to reject wrong passphrases (`F16`), deferred locked encrypted jobs without burning retries (`F17`), prevented silent post-reload fallback to on-disk IndexedDB keys (`F18`), and synced cross-tab `rotateKey()` updates to the leader immediately (`F19`).
 - Preserved terminal `failed` status on manual `triggerJob()` to avoid immediate double-runs (`F21`), wrapped `saveCheckpoint()` in `withQuotaRecovery()` (`F23`), made leader promotion resilient to transient storage errors (`F24`), added chunked safe timeouts for `timeoutMs > 2^31-1` (`F25`), and exempted `triggerJob()` from the 30s control-plane `rpcTimeoutMs` (`F26`).
+
+### Changed
+- Updated `AGENTS.md` with mandatory full verification commands, pre-code invariants, 10-point failure checklist, `docs/CLAIMS.md` proof rules, independent review policy, and Definition of Done report template.
 
 ## [1.0.1] - 2026-12-27
 

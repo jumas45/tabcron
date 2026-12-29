@@ -41,6 +41,33 @@ Every behavior, security, performance, or compatibility claim in the docs needs 
 | Standby tabs receive the leader's events | README Core Capabilities | `e2e/multi-tab-failover.spec.ts` "streams live job completion events to standby tabs" |
 | `removeJob` deletes job, checkpoint and history together | README methods | `tests/p0-locks-storage.test.ts` "deletes all associated run history" |
 | Works in Chromium, Firefox and WebKit | README Browser Support | `playwright.config.ts` "firefox", "webkit" |
+| Retries keep the occurrence they belong to, for every misfire policy | CHANGELOG (`H01`, `H02`, `H03`) | `tests/review-round2.test.ts` H01, H02, H03, H04 |
+| Names containing a colon never share locks or keys | CHANGELOG (`H05`, `H06`) | `tests/review-round2.test.ts` H05, H06 |
+| `triggerJob()` never resolves without running the job because it was locked or busy | CHANGELOG (`H07`) | `tests/review-round2.test.ts` H07, "rejects a manual trigger while the key is locked" |
+| Stopping and restarting is safe | CHANGELOG (`F02`, `F04`, `F11`) | `tests/review-findings.test.ts` F02, F04, F11 |
+| A due job runs once even if two engines saw it | CHANGELOG (`F03`) | `tests/review-findings.test.ts` F03 |
+| Engines ignore jobs of other namespaces | CHANGELOG (`F05`, `F06`) | `tests/review-findings.test.ts` F05, F06 |
+| `catch_up` failures respect backoff | CHANGELOG (`F12`) | `tests/review-findings.test.ts` F12 |
+| A history write error does not repeat a finished job | CHANGELOG (`F13`) | `tests/review-findings.test.ts` F13 |
+| Crash loops end, and paused jobs stay paused after a crash | CHANGELOG (`F14`, `F15`) | `tests/review-findings.test.ts` F14, F15 |
+| Locked jobs wait, and rotation reaches other tabs | CHANGELOG (`F17`, `F19`) | `tests/review-findings.test.ts` F17, F19 |
+| Triggering a failed job runs it once | CHANGELOG (`F21`) | `tests/review-findings.test.ts` F21 |
+| A storage error at promotion does not stop scheduling | CHANGELOG (`F24`) | `tests/review-findings.test.ts` F24 |
+| Very long timeouts work, and long triggers do not hit the RPC timeout | CHANGELOG (`F25`, `F26`) | `tests/review-findings.test.ts` F25, F26 |
+| Stopping during start-up never leaks leadership | CHANGELOG (`J01`, `J02`, `J03`) | `tests/review-round3.test.ts` J01, J02, J03; `e2e/multi-tab-failover.spec.ts` "releases the leader lock when stopped in the same turn" |
+| A stopped engine leaves jobs alone, and the next start scans at once | CHANGELOG (`J04`, `J06`, `J16`) | `tests/review-round3.test.ts` J04, J06, J16 |
+| Interrupted runs repeat, finished ones do not | CHANGELOG (`J05`, `J18`), README Writing Handlers | `tests/review-round3.test.ts` J05, J18, J20 |
+| Key changes are atomic and serialized across tabs | CHANGELOG (`J07`, `J08`, `J09`, `J23`) | `tests/review-round3.test.ts` J07, J08, J09, J23; `tests/review-gemini.test.ts` "F-G07", "F-G08", "F-G09" |
+| Supplied keys are never replaced, and locked checkpoints defer the job | CHANGELOG (`J12`, `J15`) | `tests/review-round3.test.ts` J12, J15 |
+| Quota recovery stays inside its namespace | CHANGELOG (`J10`) | `tests/review-round3.test.ts` J10 |
+| Manual runs never reschedule a paused or failed job | CHANGELOG (`J11`, `J14`, `J17`) | `tests/review-round3.test.ts` J11, J14, J17 |
+| Records without a namespace belong to `default` | CHANGELOG (`J13`) | `tests/review-round3.test.ts` J13 |
+| `dispose()` saves state and cannot cause overlap | CHANGELOG (`J19`, `J21`) | `tests/review-round3.test.ts` J19, J21, J22 |
+| The job lock is held until the run's state is saved, and another tab never sees a clean stop as a crash | CHANGELOG (`J28`) | `tests/review-gemini-2.test.ts` "R1a", "R1b"; `tests/review-round3.test.ts` J28 |
+| A failure just before `stop()` still counts | CHANGELOG | `tests/review-gemini-2.test.ts` "R5" |
+| Device keys never share an ID with another key, and key state is read as one | CHANGELOG (`J26`, `J27`) | `tests/review-gemini-2.test.ts` "R3a", "R3b", "R3c", "R4"; `tests/review-round3.test.ts` J26, J27 |
+| `dispose()` leaves nothing running | CHANGELOG (`J24`, `J25`) | `tests/review-gemini-2.test.ts` "R2"; `tests/review-round3.test.ts` J24, J25 |
+| A job can be started again as soon as its stopped or timed-out run is over | ADR 0014 | `tests/review-gemini-3.test.ts` "B1a", "B1b", "B1c" |
 | No known vulnerabilities in dependencies | README badge | `.github/workflows/ci.yml` "npm audit" |
 
 Minimum browser versions in the README come from published support tables. No test covers them.

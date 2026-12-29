@@ -494,7 +494,7 @@ async function main(): Promise<void> {
       maxRetries: 2,
       retryDelayMs: 300,
     });
-    await client.triggerJob('portal-copilot');
+    await client.triggerJob('portal-copilot').catch((err) => console.warn(err)); // already running
   });
 
   // Use Case 02: Start / reset 5-stage checkpointed research loop
@@ -525,7 +525,7 @@ async function main(): Promise<void> {
       maxRetries: 2,
       retryDelayMs: 180,
     });
-    await client.triggerJob('research-agent');
+    await client.triggerJob('research-agent').catch((err) => console.warn(err)); // already running
   });
 
   btnResearchReset.addEventListener('click', async () => {
@@ -560,7 +560,7 @@ async function main(): Promise<void> {
       maxRetries: 1,
       retryDelayMs: 250,
     });
-    await client.triggerJob('compliance-brain');
+    await client.triggerJob('compliance-brain').catch((err) => console.warn(err)); // already running
   });
 
   btnComplianceRotate.addEventListener('click', async () => {

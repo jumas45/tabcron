@@ -173,6 +173,22 @@ test.describe('TabCron multi-tab E2E failover & encryption', () => {
     expect(rawCheck.cpCipherBytes).toBeGreaterThan(0);
   });
 
+  test('releases the leader lock when stopped in the same turn it was started', async ({ page }) => {
+    await page.goto('/styles.css'); // same origin, without starting the demo
+    const held = await page.evaluate(async (modulePath) => {
+      const { LeaderElection } = await import(modulePath);
+      for (let i = 0; i < 50; i++) {
+        const election = new LeaderElection({ namespace: `same-turn-${i}`, onBecomeLeader() {} });
+        void election.start();
+        election.stop();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const { held } = await navigator.locks.query();
+      return held!.filter((lock) => lock.name?.includes('same-turn')).length;
+    }, `/@fs${new URL('../src/core/leader-election.ts', import.meta.url).pathname}`);
+    expect(held).toBe(0);
+  });
+
   test('streams live job completion events to standby tabs over BroadcastChannel', async ({
     context,
   }) => {

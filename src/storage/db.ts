@@ -87,16 +87,17 @@ function namespaceRange(namespace: string): IDBKeyRange {
  * it is omitted, and throw if the job ID then matches more than one.
  */
 export class TabCronStorage {
-  private readonly dbName: string;
+  /** Name of the underlying IndexedDB database. */
+  public readonly name: string;
   private dbPromise: Promise<IDBPDatabase<TabCronDBSchema>> | null = null;
 
-  constructor(dbName = DEFAULT_DB_NAME) {
-    this.dbName = dbName;
+  constructor(name = DEFAULT_DB_NAME) {
+    this.name = name;
   }
 
   private async getDb(): Promise<IDBPDatabase<TabCronDBSchema>> {
     if (!this.dbPromise) {
-      this.dbPromise = openDB<TabCronDBSchema>(this.dbName, DB_VERSION, {
+      this.dbPromise = openDB<TabCronDBSchema>(this.name, DB_VERSION, {
         upgrade(db) {
           // Layouts older than v5 were never used outside development, so they are discarded.
           for (const name of [...db.objectStoreNames]) {
@@ -182,7 +183,7 @@ export class TabCronStorage {
     if (namespace === undefined) {
       return matched;
     }
-    return matched.filter((job) => job.namespace === namespace);
+    return matched.filter((job) => (job.namespace ?? DEFAULT_NAMESPACE) === namespace);
   }
 
   public async getDueJobs(now: number, namespace?: string): Promise<StoredJobRecord[]> {
@@ -196,7 +197,7 @@ export class TabCronStorage {
       .filter(
         (job) =>
           job.status === 'active' &&
-          (namespace === undefined || job.namespace === namespace)
+          (namespace === undefined || (job.namespace ?? DEFAULT_NAMESPACE) === namespace)
       )
       .sort((a, b) => a.nextRunAt - b.nextRunAt);
   }
@@ -293,10 +294,11 @@ export class TabCronStorage {
   }
 
   /**
-   * Deletes up to `count` oldest run records across all jobs ordered by `startedAt` ascending.
+   * Deletes up to `count` oldest run records ordered by `startedAt` ascending, across all jobs
+   * in `namespace`, or in every namespace when it is omitted.
    * Used for emergency recovery when IndexedDB throws `QuotaExceededError`.
    */
-  public async pruneOldestRuns(count: number): Promise<number> {
+  public async pruneOldestRuns(count: number, namespace?: string): Promise<number> {
     if (count <= 0) return 0;
     const db = await this.getDb();
     const tx = db.transaction('runs', 'readwrite');
@@ -305,8 +307,10 @@ export class TabCronStorage {
     let deleted = 0;
     let cursor = await index.openCursor(null, 'next');
     while (cursor && deleted < count) {
-      await cursor.delete();
-      deleted += 1;
+      if (namespace === undefined || cursor.value.namespace === namespace) {
+        await cursor.delete();
+        deleted += 1;
+      }
       cursor = await cursor.continue();
     }
 
@@ -351,6 +355,35 @@ export class TabCronStorage {
     return db.get('keys', id);
   }
 
+  /** Stores a key change and everything that refers to it in one transaction. */
+  public async putKeyState(state: {
+    key?: { id: string; value: CryptoKey };
+    meta: Record<string, unknown>;
+  }): Promise<void> {
+    const db = await this.getDb();
+    const tx = db.transaction(['keys', 'meta'], 'readwrite');
+    const pending: Promise<unknown>[] = [tx.done];
+    try {
+      if (state.key) {
+        pending.push(tx.objectStore('keys').put(state.key.value, state.key.id));
+      }
+      for (const [name, value] of Object.entries(state.meta)) {
+        pending.push(tx.objectStore('meta').put(value, name));
+      }
+    } catch (err) {
+      // put() throws at once for a value it cannot store. Without an abort, the writes already
+      // made would still be committed.
+      void Promise.allSettled(pending);
+      try {
+        tx.abort();
+      } catch {
+        // Already aborted.
+      }
+      throw err;
+    }
+    await Promise.all(pending);
+  }
+
   // --- Metadata (PBKDF2 salts, active key IDs, etc.) ---
 
   public async putMeta(key: string, value: unknown): Promise<void> {
@@ -361,6 +394,14 @@ export class TabCronStorage {
   public async getMeta<T = unknown>(key: string): Promise<T | undefined> {
     const db = await this.getDb();
     return (await db.get('meta', key)) as T | undefined;
+  }
+
+  /** Reads several meta values in one transaction, so they always belong together. */
+  public async getMetas(keys: string[]): Promise<unknown[]> {
+    const db = await this.getDb();
+    const tx = db.transaction('meta', 'readonly');
+    const [values] = await Promise.all([Promise.all(keys.map((key) => tx.store.get(key))), tx.done]);
+    return values;
   }
 
   public async deleteMeta(key: string): Promise<void> {

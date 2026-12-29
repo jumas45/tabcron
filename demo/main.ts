@@ -7,6 +7,7 @@ import {
   type StoredJobRecord,
   type TabCronEvent,
 } from '../src/index';
+import { scopedName } from '../src/core/names';
 
 interface AgentCheckpoint {
   step: number;
@@ -175,8 +176,8 @@ async function readCheckpointStep(jobId: string): Promise<number | null> {
       const keyId = cp.state.keyId ?? 'default';
       const storageKey =
         keyId === 'default'
-          ? `tabcron:key:${namespace}`
-          : `tabcron:key:${namespace}:${keyId}`;
+          ? scopedName('key', namespace)
+          : scopedName('key', namespace, keyId);
       const key = await inspectionStorage.getKey(storageKey);
       if (!key) return null;
       data = await cryptoHelper.decryptJSON<AgentCheckpoint>(key, cp.state);
@@ -353,7 +354,7 @@ async function main(): Promise<void> {
     triggerBtn.dataset.testid = `btn-trigger-${jobId}`;
     triggerBtn.textContent = 'Trigger Now';
     triggerBtn.onclick = async () => {
-      await client.triggerJob(jobId);
+      await client.triggerJob(jobId).catch((err) => console.warn(err)); // already running
       await refreshDashboard();
     };
 

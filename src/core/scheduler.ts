@@ -1,3 +1,4 @@
+import { scopedName } from './names';
 import { DEFAULT_PBKDF2_ITERATIONS, TabCronCrypto, isEncryptedBlob } from './crypto';
 import { LeaderElection, type LockManagerLike } from './leader-election';
 import { computeNextRunAt, evaluateDueSchedule, validateSchedule } from './schedule';
@@ -12,6 +13,7 @@ import type {
   JobRunRecord,
   JobRunStatus,
   JobSchedule,
+  JobStatus,
   RotateKeyOptions,
   StoredJobRecord,
   TabCronEvent,
@@ -58,6 +60,18 @@ interface PassphraseVerifierPayload {
   keyId: string;
 }
 
+interface RunOptions {
+  isManual: boolean;
+  /** Scheduled runs only: the engine generation that dispatched this run. */
+  generation?: number;
+  /** Scheduled runs only: `nextRunAt` as last read. The run is dropped if it has changed. */
+  expectedNextRunAt?: number;
+  /** Scheduled runs only: the scheduled time this run is for. */
+  occurrence?: number;
+  /** Scheduled runs only: when the job is due next if this run succeeds. */
+  nextRunAtAfterSuccess?: number;
+}
+
 interface ActiveRunControl {
   controller: AbortController;
   markCleanAbort: () => void;
@@ -87,6 +101,11 @@ class KeyLockedError extends Error {
   }
 }
 
+/** Whether a job is one the scheduler leaves alone until the user acts. */
+function isOffSchedule(status: JobStatus | undefined): status is 'paused' | 'failed' {
+  return status === 'paused' || status === 'failed';
+}
+
 function isQuotaExceededError(err: unknown): boolean {
   if (err instanceof DOMException) {
     return (
@@ -99,6 +118,10 @@ function isQuotaExceededError(err: unknown): boolean {
     return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED';
   }
   return false;
+}
+
+function newDeviceKeyId(now: number): string {
+  return `k_${now}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
 function generateRunId(): string {
@@ -182,13 +205,14 @@ export class SchedulerEngine {
   private readonly handlers = new Map<string, JobHandler<any, any>>();
   private readonly listeners = new Set<EventListener>();
   private readonly activeRunControls = new Set<ActiveRunControl>();
+  /** Runs, scans and recoveries in progress, which dispose() waits for. */
+  private readonly activeWork = new Set<Promise<unknown>>();
   private readonly activeJobDispatches = new Map<string, Promise<void>>();
   /** Due jobs waiting for a free slot, mapped to the wall-clock time a scan first saw them due. */
   private readonly queuedJobs = new Map<string, number>();
   private readonly lockedJobsReported = new Set<string>();
   /** Keys that exist only in memory (passphrase or caller-supplied), never read from disk. */
-  private readonly memoryOnlyKeyIds = new Set<string>();
-  private readonly lingeringLockReleases = new Set<() => void>();
+  private readonly memoryOnlyKeys = new Map<string, 'passphrase' | 'supplied'>();
   private readonly keyring = new Map<string, CryptoKey>();
 
   private activeKeyId: string | null = null;
@@ -201,7 +225,8 @@ export class SchedulerEngine {
   private runGeneration = 0;
   private election: LeaderElection | null = null;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
-  private scanning = false;
+  /** Generation of the scan in progress, so one left over from before stop() cannot block a new one. */
+  private scanningGeneration: number | null = null;
   private lastTickAt: number | null = null;
   private lastOrphanSweepAt: number | null = null;
   private leaderAbortSignal: AbortSignal | null = null;
@@ -220,7 +245,7 @@ export class SchedulerEngine {
     this.providedCryptoKey = options.cryptoKey;
     if (options.cryptoKey) {
       this.keyring.set('default', options.cryptoKey);
-      this.memoryOnlyKeyIds.add('default');
+      this.memoryOnlyKeys.set('default', 'supplied');
       this.activeKeyId = 'default';
       this.suppliedKeyId = 'default';
     }
@@ -269,7 +294,8 @@ export class SchedulerEngine {
   }
 
   /**
-   * Resolves once every queued and in-flight job execution finishes.
+   * Resolves once every queued and in-flight job execution finishes. A handler that ignores its
+   * abort signal can outlive this: its run is over, but its job lock is held until it returns.
    */
   public async waitForIdle(): Promise<void> {
     while (this.activeJobDispatches.size > 0) {
@@ -294,7 +320,6 @@ export class SchedulerEngine {
       ...(this.hasLockManagerOverride ? { lockManager: this.lockManager } : {}),
       onBecomeLeader: async (signal: AbortSignal) => {
         this.leaderAbortSignal = signal;
-        this.stopped = false;
         this.emit({
           type: 'leader:acquired',
           namespace: this.namespace,
@@ -375,14 +400,15 @@ export class SchedulerEngine {
 
   /**
    * Permanently tears down the scheduler engine, closing its BroadcastChannel and listeners.
+   * Resolves once interrupted runs and scans are done with storage, so it can then be closed.
    */
   public async dispose(): Promise<void> {
     this.disposed = true;
     await this.stop();
-    for (const release of this.lingeringLockReleases) {
-      release();
+    await this.waitForIdle();
+    while (this.activeWork.size > 0) {
+      await Promise.allSettled([...this.activeWork]);
     }
-    this.lingeringLockReleases.clear();
     this.listeners.clear();
     if (this.channel) {
       this.channel.close();
@@ -395,7 +421,7 @@ export class SchedulerEngine {
    */
   public setEncryptionKey(key: CryptoKey, keyId = 'default', makeActive = true): void {
     this.keyring.set(keyId, key);
-    this.memoryOnlyKeyIds.add(keyId);
+    this.memoryOnlyKeys.set(keyId, 'supplied');
     if (keyId === 'default') {
       this.providedCryptoKey = key;
     }
@@ -418,9 +444,16 @@ export class SchedulerEngine {
     const keyId = options.keyId ?? 'passphrase';
     const metaKey = this.passphraseMetaName(keyId);
 
+    // One lock for every change to the namespace's keys, so switching to a passphrase, rotating,
+    // and creating the first device key can never interleave across tabs.
     const derivedKey = await LeaderElection.withExclusiveLock(
-      `tabcron:saltinit:${this.namespace}:${keyId}`,
+      scopedName('keyinit', this.namespace),
       async () => {
+        if (this.memoryOnlyKeys.get(keyId) === 'supplied') {
+          throw new Error(
+            `TabCron: Key id "${keyId}" already names a key supplied by the app. Choose another keyId.`
+          );
+        }
         const existingMeta = await this.storage.getMeta<PassphraseMetaRecord>(metaKey);
 
         if (
@@ -452,8 +485,7 @@ export class SchedulerEngine {
           }
 
           if (options.makeActive !== false) {
-            await this.storage.putMeta(this.keyModeMetaName(), 'passphrase');
-            await this.storage.putMeta(this.activeKeyMetaName(), keyId);
+            await this.storage.putKeyState({ meta: this.activeKeyMeta('passphrase', keyId) });
           }
           return candidateKey;
         }
@@ -472,22 +504,19 @@ export class SchedulerEngine {
           keyId
         );
 
-        await this.storage.putMeta(metaKey, {
-          salt,
-          iterations,
-          verifier,
-        } satisfies PassphraseMetaRecord);
-        if (options.makeActive !== false) {
-          await this.storage.putMeta(this.keyModeMetaName(), 'passphrase');
-          await this.storage.putMeta(this.activeKeyMetaName(), keyId);
-        }
+        await this.storage.putKeyState({
+          meta: {
+            [metaKey]: { salt, iterations, verifier } satisfies PassphraseMetaRecord,
+            ...(options.makeActive !== false ? this.activeKeyMeta('passphrase', keyId) : {}),
+          },
+        });
         return key;
       },
       this.hasLockManagerOverride ? this.lockManager : undefined
     );
 
     this.keyring.set(keyId, derivedKey);
-    this.memoryOnlyKeyIds.add(keyId);
+    this.memoryOnlyKeys.set(keyId, 'passphrase');
     if (options.makeActive !== false) {
       this.activeKeyId = keyId;
       this.suppliedKeyId = null;
@@ -506,7 +535,7 @@ export class SchedulerEngine {
   public async rotateKey(options: RotateKeyOptions = {}): Promise<{ keyId: string }> {
     const now = this.now();
     const newKeyId =
-      options.newKeyId ?? `k_${now}_${Math.random().toString(36).slice(2, 8)}`;
+      options.newKeyId ?? newDeviceKeyId(now);
 
     if (options.passphrase !== undefined) {
       await this.unlockWithPassphrase(options.passphrase, {
@@ -516,7 +545,7 @@ export class SchedulerEngine {
       });
     } else {
       await LeaderElection.withExclusiveLock(
-        `tabcron:keyinit:${this.namespace}`,
+        scopedName('keyinit', this.namespace),
         async () => {
           const keyMode = await this.storage.getMeta<string>(this.keyModeMetaName());
           if ((keyMode === 'passphrase' || this.suppliedKeyId) && !options.allowDeviceKey) {
@@ -533,9 +562,10 @@ export class SchedulerEngine {
             throw new Error(`TabCron: Key id "${newKeyId}" already exists. Choose a new one.`);
           }
           const generated = await TabCronCrypto.generateKey();
-          await this.storage.putKey(this.storageKeyName(newKeyId), generated);
-          await this.storage.putMeta(this.keyModeMetaName(), 'idb');
-          await this.storage.putMeta(this.activeKeyMetaName(), newKeyId);
+          await this.storage.putKeyState({
+            key: { id: this.storageKeyName(newKeyId), value: generated },
+            meta: this.activeKeyMeta('idb', newKeyId),
+          });
           this.keyring.set(newKeyId, generated);
           this.activeKeyId = newKeyId;
           this.suppliedKeyId = null;
@@ -601,6 +631,7 @@ export class SchedulerEngine {
         consecutiveFailures: preserveLiveState ? (existing!.consecutiveFailures ?? 0) : 0,
         activeRunId: preserveLiveState ? existing!.activeRunId : undefined,
         previousStatus: preserveLiveState ? existing!.previousStatus : undefined,
+        retryFor: scheduleUnchanged ? existing!.retryFor : undefined,
         crashCount: preserveLiveState ? (existing!.crashCount ?? 0) : 0,
         status: preserveLiveState ? existing!.status : (input.status ?? 'active'),
         createdAt: preserveLiveState ? existing!.createdAt : now,
@@ -656,6 +687,7 @@ export class SchedulerEngine {
       job.status = 'active';
       job.consecutiveFailures = 0;
       job.crashCount = 0;
+      job.retryFor = undefined;
       job.nextRunAt = computeNextRunAt(job.schedule, now);
       job.updatedAt = now;
       await this.storage.putJob(job);
@@ -675,15 +707,10 @@ export class SchedulerEngine {
   }
 
   public async triggerJob(jobId: string): Promise<void> {
-    const job = await this.getJob(jobId);
-    if (!job) throw new Error(`TabCron: Job "${jobId}" not found.`);
-    await this.executeJob(jobId, {
-      isManual: true,
-      nextRunAtAfterSuccess:
-        job.status === 'active'
-          ? computeNextRunAt(job.schedule, this.now())
-          : job.nextRunAt,
-    });
+    if (this.disposed) {
+      throw new Error('TabCron: Cannot trigger a job on a disposed SchedulerEngine.');
+    }
+    await this.executeJob(jobId, { isManual: true });
   }
 
   /**
@@ -691,11 +718,16 @@ export class SchedulerEngine {
    * Restores `paused` manual runs back to `paused`. A closed tab is not a handler failure, so
    * crashes use their own counter and only repeated ones dead-letter the job.
    */
-  public async recoverOrphanedJobs(): Promise<string[]> {
+  public recoverOrphanedJobs(): Promise<string[]> {
+    return this.track(this.recoverAll());
+  }
+
+  private async recoverAll(): Promise<string[]> {
     const runningJobs = await this.storage.getJobsByStatus('running', this.namespace);
     const recovered: string[] = [];
 
     for (const job of runningJobs) {
+      if (this.disposed) break;
       // Holding the job lock, not just querying it, stops a new run starting mid-recovery.
       const lock = await LeaderElection.acquireJobLock(
         job.id,
@@ -727,27 +759,26 @@ export class SchedulerEngine {
 
       const runId = fresh.activeRunId ?? generateRunId();
       const startedAt = fresh.updatedAt;
-      const wasPaused = fresh.previousStatus === 'paused';
-      const crashes = (fresh.crashCount ?? 0) + (wasPaused ? 0 : 1);
+      // Only a manual run starts from 'paused' or 'failed'. It must not put the job on schedule.
+      const offSchedule = isOffSchedule(fresh.previousStatus) ? fresh.previousStatus : null;
+      const crashes = (fresh.crashCount ?? 0) + (offSchedule ? 0 : 1);
       const maxCrashes = this.maxCrashRecoveries ?? Math.max(1, fresh.maxRetries);
-      const deadLettered = !wasPaused && crashes > maxCrashes;
+      const deadLettered = !offSchedule && crashes > maxCrashes;
 
       fresh.activeRunId = undefined;
       fresh.previousStatus = undefined;
       fresh.crashCount = crashes;
       fresh.updatedAt = now;
 
-      if (wasPaused) {
-        fresh.status = 'paused';
+      if (offSchedule) {
+        fresh.status = offSchedule;
       } else if (deadLettered) {
         fresh.status = 'failed';
       } else {
-        // Leave an overdue `nextRunAt` alone so the next scan applies the misfire policy and
-        // catch_up still knows which occurrences remain. `skip` would drop the interrupted
-        // occurrence, so make that one due now.
+        // Run the interrupted occurrence again, whatever the misfire policy says about lateness.
         fresh.status = 'active';
-        if (fresh.misfirePolicy === 'skip' && fresh.nextRunAt < now) {
-          fresh.nextRunAt = now;
+        if (fresh.nextRunAt <= now) {
+          fresh.retryFor ??= fresh.nextRunAt;
         }
       }
 
@@ -821,13 +852,22 @@ export class SchedulerEngine {
    * and queues them. The queue drains as slots free up, so at most `maxConcurrentJobs` run at
    * once and jobs that cannot run right now never hold up the ones behind them.
    */
-  public async tick(): Promise<void> {
-    if (this.scanning || this.stopped || this.disposed || this.leaderAbortSignal?.aborted) {
+  public tick(): Promise<void> {
+    return this.track(this.scan());
+  }
+
+  private async scan(): Promise<void> {
+    const myGen = this.runGeneration;
+    if (
+      this.scanningGeneration === myGen ||
+      this.stopped ||
+      this.disposed ||
+      this.leaderAbortSignal?.aborted
+    ) {
       return;
     }
 
-    this.scanning = true;
-    const myGen = this.runGeneration;
+    this.scanningGeneration = myGen;
 
     try {
       const now = this.now();
@@ -872,7 +912,7 @@ export class SchedulerEngine {
       }
       this.drainQueue();
     } finally {
-      this.scanning = false;
+      if (this.scanningGeneration === myGen) this.scanningGeneration = null;
     }
   }
 
@@ -912,7 +952,12 @@ export class SchedulerEngine {
       return;
     }
 
-    const plan = evaluateDueSchedule(job.schedule, job.nextRunAt, seenDueAt, job.misfirePolicy, {
+    // A retry belongs to an occurrence that already started, so `skip` must not drop it, and
+    // catch_up counts from that occurrence rather than from when the retry became due.
+    const isRetry = job.retryFor !== undefined;
+    const policy = isRetry && job.misfirePolicy === 'skip' ? 'run_once' : job.misfirePolicy;
+    const firstOccurrence = job.retryFor ?? job.nextRunAt;
+    const plan = evaluateDueSchedule(job.schedule, firstOccurrence, seenDueAt, policy, {
       misfireGraceMs: this.misfireGraceMs,
       maxCatchUpRuns: this.maxCatchUpRuns,
     });
@@ -920,6 +965,7 @@ export class SchedulerEngine {
     if (plan.runsToExecute === 0) {
       await this.withJobStateLock(jobId, async () => {
         const latest = await this.getJob(jobId);
+        if (this.runGeneration !== generation) return;
         if (!latest || latest.status !== 'active' || latest.nextRunAt !== job.nextRunAt) {
           return;
         }
@@ -930,7 +976,8 @@ export class SchedulerEngine {
       return;
     }
 
-    let occurrence = job.nextRunAt;
+    let occurrence = firstOccurrence;
+    let storedNextRunAt = job.nextRunAt;
     for (let remaining = plan.runsToExecute; remaining > 0; remaining--) {
       let nextRunAt: number;
       if (remaining > 1) {
@@ -945,7 +992,8 @@ export class SchedulerEngine {
       const succeeded = await this.executeJob(jobId, {
         isManual: false,
         generation,
-        expectedNextRunAt: occurrence,
+        expectedNextRunAt: storedNextRunAt,
+        occurrence,
         nextRunAtAfterSuccess: nextRunAt,
       });
 
@@ -954,12 +1002,13 @@ export class SchedulerEngine {
         return;
       }
       occurrence = nextRunAt;
+      storedNextRunAt = nextRunAt;
     }
   }
 
   private withJobStateLock<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
     return LeaderElection.withExclusiveLock(
-      `tabcron:jobstate:${this.namespace}:${jobId}`,
+      scopedName('jobstate', this.namespace, jobId),
       fn,
       this.hasLockManagerOverride ? this.lockManager : undefined
     );
@@ -975,26 +1024,27 @@ export class SchedulerEngine {
     if (isEncryptedBlob(job.payload)) {
       await this.resolveDecryptionKey(job.payload.keyId);
     }
-    if (!job.encryptCheckpoints) {
-      return null;
-    }
+    // Checked even when new checkpoints are plain text: the stored one may predate that setting.
     const checkpoint = await this.storage.getCheckpoint(job.id, this.namespace);
     if (checkpoint?.encrypted && isEncryptedBlob(checkpoint.state)) {
       await this.resolveDecryptionKey(checkpoint.state.keyId);
     }
-    return this.getActiveEncryptionKey();
+    return job.encryptCheckpoints ? this.getActiveEncryptionKey() : null;
   }
 
-  private async executeJob(
+  private track<T>(work: Promise<T>): Promise<T> {
+    const tracked = work.finally(() => this.activeWork.delete(tracked));
+    this.activeWork.add(tracked);
+    return tracked;
+  }
+
+  private executeJob(jobId: string, opts: RunOptions): Promise<boolean> {
+    return this.track(this.runJob(jobId, opts));
+  }
+
+  private async runJob(
     jobId: string,
-    opts: {
-      isManual: boolean;
-      /** Scheduled runs only: the engine generation that dispatched this run. */
-      generation?: number;
-      /** Scheduled runs only: the occurrence this run is for. */
-      expectedNextRunAt?: number;
-      nextRunAtAfterSuccess: number;
-    }
+    opts: RunOptions
   ): Promise<boolean> {
     if (opts.generation !== undefined && opts.generation !== this.runGeneration) {
       return false;
@@ -1012,7 +1062,8 @@ export class SchedulerEngine {
     this.activeRunControls.add(runControl);
 
     let releaseJobLock: () => Promise<void> = async () => {};
-    let deferLockRelease = false;
+    let lingeringHandler: Promise<void> | null = null;
+    let handlerSettled = false;
 
     try {
       const acquired = await LeaderElection.acquireJobLock(
@@ -1021,15 +1072,18 @@ export class SchedulerEngine {
         this.namespace
       );
       if (!acquired.acquired) {
+        if (opts.isManual) {
+          throw new Error(`TabCron: Job "${jobId}" is already running.`);
+        }
         return false;
       }
       releaseJobLock = (): Promise<void> => {
-        this.lingeringLockReleases.delete(releaseJobLock);
         return acquired.release();
       };
 
       const candidate = await this.getJob(jobId);
       if (!candidate) {
+        if (opts.isManual) throw new Error(`TabCron: Job "${jobId}" not found.`);
         return false;
       }
 
@@ -1078,10 +1132,14 @@ export class SchedulerEngine {
       }
 
       const { job, previousStatus, attempt } = startState;
+      const nextRunAtAfterSuccess =
+        opts.nextRunAtAfterSuccess ??
+        (previousStatus === 'active' ? computeNextRunAt(job.schedule, startedAt) : job.nextRunAt);
 
       let timedOut = false;
       let cancelTimeout: () => void = () => {};
-      let handlerSettled = false;
+      // True once stop() has cut this run short, as opposed to arriving after the handler finished.
+      let interrupted = false;
 
       const timeoutPromise = new Promise<never>((_, reject) => {
         cancelTimeout = scheduleSafeTimeout(() => {
@@ -1200,7 +1258,25 @@ export class SchedulerEngine {
         // Prevent unhandled rejection warnings if handler rejects after timeout preemption.
         handlerPromise.catch(() => {});
 
-        await Promise.race([handlerPromise, timeoutPromise]);
+        // A clean stop ends the run at once: the timeout must not fire on a stopped engine, and a
+        // handler that returns early because of the signal has not done its work. A handler that
+        // had already returned when stop() was called still counts.
+        const stoppedPromise = new Promise<never>((_, reject) => {
+          controller.signal.addEventListener(
+            'abort',
+            () => {
+              if (cleanAbort && !handlerSettled) {
+                interrupted = true;
+                reject(new Error('Scheduler stopped'));
+              }
+            },
+            { once: true }
+          );
+        });
+        stoppedPromise.catch(() => {});
+
+        await Promise.race([handlerPromise, timeoutPromise, stoppedPromise]);
+        cancelTimeout();
 
         const finishedAt = this.now();
         const committed = await this.withJobStateLock(job.id, async () => {
@@ -1210,22 +1286,18 @@ export class SchedulerEngine {
           }
 
           const pausedDuringRun = current.status === 'paused';
-          const preserveManualTerminalState =
-            opts.isManual && (previousStatus === 'paused' || previousStatus === 'failed');
+          const offSchedule = opts.isManual && isOffSchedule(previousStatus) ? previousStatus : null;
 
-          current.status = pausedDuringRun
-            ? 'paused'
-            : preserveManualTerminalState
-              ? previousStatus
-              : 'active';
+          current.status = pausedDuringRun ? 'paused' : (offSchedule ?? 'active');
           current.activeRunId = undefined;
           current.previousStatus = undefined;
           current.lastRunAt = finishedAt;
           current.consecutiveFailures = 0;
           current.crashCount = 0;
+          current.retryFor = undefined;
           // Keep timing that addJob() or resumeJob() changed while this run was in progress.
           if (current.nextRunAt === job.nextRunAt && schedulesEqual(current.schedule, job.schedule)) {
-            current.nextRunAt = opts.nextRunAtAfterSuccess;
+            current.nextRunAt = nextRunAtAfterSuccess;
           }
           current.updatedAt = finishedAt;
           await this.withQuotaRecovery(() => this.storage.putJob(current));
@@ -1270,21 +1342,21 @@ export class SchedulerEngine {
 
         return true;
       } catch (err) {
+        cancelTimeout();
         const finishedAt = this.now();
 
-        // If timed out while an unresponsive handler is still running, keep the per-job
-        // Web Lock held until the handler settles so its own retry cannot overlap it (F08).
-        if (timedOut && handlerPromise && !handlerSettled) {
-          deferLockRelease = true;
-          this.lingeringLockReleases.add(releaseJobLock);
-          void handlerPromise.then(
-            () => releaseJobLock(),
-            () => releaseJobLock()
-          );
+        // Stopped before the handler was even called.
+        if (cleanAbort && !handlerPromise) interrupted = true;
+
+        // If the run is over but its handler is still going, keep the per-job Web Lock held until
+        // the handler settles so no other run can overlap it (F08). The state below is always
+        // saved first, so no tab can take the lock while the job still says 'running'.
+        if ((timedOut || interrupted) && handlerPromise && !handlerSettled) {
+          lingeringHandler = handlerPromise;
         }
 
         // Case A: Clean stop() or leadership handover — restore status without counting a failure (F11).
-        if (cleanAbort && !timedOut) {
+        if (interrupted && !timedOut) {
           await this.withJobStateLock(job.id, async () => {
             const current = await this.getJob(job.id);
             if (!current || current.activeRunId !== runId) return;
@@ -1292,6 +1364,10 @@ export class SchedulerEngine {
             current.status = pausedDuringRun ? 'paused' : previousStatus;
             current.activeRunId = undefined;
             current.previousStatus = undefined;
+            // This occurrence had started, so `skip` must not treat it as missed later.
+            if (current.nextRunAt === job.nextRunAt) {
+              current.retryFor ??= opts.occurrence;
+            }
             current.updatedAt = finishedAt;
             await this.withQuotaRecovery(() => this.storage.putJob(current));
           });
@@ -1300,11 +1376,7 @@ export class SchedulerEngine {
 
         // Case B: Real handler failure or timeout.
         const errorMessage = err instanceof Error ? err.message : String(err);
-        const runStatus: Exclude<JobRunStatus, 'success'> = timedOut
-          ? 'timeout'
-          : controller.signal.aborted
-            ? 'aborted'
-            : 'error';
+        const runStatus: Exclude<JobRunStatus, 'success'> = timedOut ? 'timeout' : 'error';
 
         const errorCommit = await this.withJobStateLock(job.id, async () => {
           const current = await this.getJob(job.id);
@@ -1313,8 +1385,11 @@ export class SchedulerEngine {
           }
 
           const failures = (current.consecutiveFailures ?? 0) + 1;
-          const willRetry = failures <= current.maxRetries;
+          const exhausted = failures > current.maxRetries;
           const pausedDuringRun = current.status === 'paused';
+          // A manual run of a paused or failed job never puts it back on schedule.
+          const offSchedule = opts.isManual && isOffSchedule(previousStatus) ? previousStatus : null;
+          const willRetry = !exhausted && !pausedDuringRun && !offSchedule;
 
           current.activeRunId = undefined;
           current.previousStatus = undefined;
@@ -1328,24 +1403,23 @@ export class SchedulerEngine {
               current.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS,
               failures
             );
-            current.status =
-              pausedDuringRun || (opts.isManual && previousStatus === 'paused')
-                ? 'paused'
-                : 'active';
+            current.status = 'active';
             current.nextRunAt = finishedAt + backoffMs;
+            current.retryFor = opts.occurrence ?? current.retryFor ?? finishedAt;
           } else {
-            current.status = pausedDuringRun ? 'paused' : 'failed';
+            current.status = pausedDuringRun ? 'paused' : (offSchedule ?? 'failed');
+            current.retryFor = undefined;
           }
 
           await this.withQuotaRecovery(() => this.storage.putJob(current));
-          return { failures, willRetry };
+          return { failures, willRetry, exhausted };
         });
 
         if (!errorCommit) {
           return false;
         }
 
-        const { failures, willRetry } = errorCommit;
+        const { failures, willRetry, exhausted } = errorCommit;
 
         try {
           await this.withQuotaRecovery(() =>
@@ -1380,7 +1454,7 @@ export class SchedulerEngine {
           timestamp: finishedAt,
         });
 
-        if (!willRetry) {
+        if (exhausted) {
           const deadLetter: DeadLetterInfo = {
             jobId: job.id,
             runId,
@@ -1393,7 +1467,8 @@ export class SchedulerEngine {
             type: 'job:dead_letter',
             ...deadLetter,
           });
-          await this.notifyDeadLetter(deadLetter);
+          // Not awaited: the run is over, and the callback may itself call dispose().
+          void this.notifyDeadLetter(deadLetter);
         }
 
         return false;
@@ -1403,7 +1478,11 @@ export class SchedulerEngine {
       }
     } finally {
       this.activeRunControls.delete(runControl);
-      if (!deferLockRelease) {
+      // Most handlers have reacted to the signal by now. Wait for the release then, so the job can
+      // be started again as soon as this run is reported as over.
+      if (lingeringHandler && !handlerSettled) {
+        void lingeringHandler.then(releaseJobLock, releaseJobLock);
+      } else {
         await releaseJobLock();
       }
     }
@@ -1421,20 +1500,24 @@ export class SchedulerEngine {
 
   private storageKeyName(keyId: string): string {
     return keyId === 'default'
-      ? `tabcron:key:${this.namespace}`
-      : `tabcron:key:${this.namespace}:${keyId}`;
+      ? scopedName('key', this.namespace)
+      : scopedName('key', this.namespace, keyId);
   }
 
   private activeKeyMetaName(): string {
-    return `tabcron:active-key:${this.namespace}`;
+    return scopedName('active-key', this.namespace);
   }
 
   private keyModeMetaName(): string {
-    return `tabcron:keymode:${this.namespace}`;
+    return scopedName('keymode', this.namespace);
+  }
+
+  private activeKeyMeta(mode: 'passphrase' | 'idb', keyId: string): Record<string, unknown> {
+    return { [this.keyModeMetaName()]: mode, [this.activeKeyMetaName()]: keyId };
   }
 
   private passphraseMetaName(keyId: string): string {
-    return `tabcron:passphrase-meta:${this.namespace}:${keyId}`;
+    return scopedName('passphrase-meta', this.namespace, keyId);
   }
 
   private async getActiveEncryptionKey(): Promise<{ keyId: string; key: CryptoKey }> {
@@ -1443,67 +1526,70 @@ export class SchedulerEngine {
       return { keyId: this.suppliedKeyId, key: supplied };
     }
 
-    const [keyMode, storedActiveId] = await Promise.all([
-      this.storage.getMeta<string>(this.keyModeMetaName()),
-      this.storage.getMeta<string>(this.activeKeyMetaName()),
-    ]);
-
+    const { keyMode, activeId } = await this.readActiveKeyState();
     // In passphrase mode, NEVER fall back to generating or storing a key on disk (F18).
     if (keyMode === 'passphrase') {
-      return this.getMemoryOnlyKey(storedActiveId);
+      return this.getMemoryOnlyKey(activeId);
     }
-
-    // Sync cross-tab key rotation immediately if another tab updated activeKeyMetaName (F19).
-    if (storedActiveId && storedActiveId !== this.activeKeyId) {
-      const cached = this.keyring.get(storedActiveId);
-      if (cached) {
-        this.activeKeyId = storedActiveId;
-        return { keyId: storedActiveId, key: cached };
-      }
-      const rotated = await this.storage.getKey(this.storageKeyName(storedActiveId));
-      if (rotated) {
-        this.keyring.set(storedActiveId, rotated);
-        this.activeKeyId = storedActiveId;
-        return { keyId: storedActiveId, key: rotated };
-      }
-    }
-
-    if (this.activeKeyId) {
-      const memKey = this.keyring.get(this.activeKeyId);
-      if (memKey) {
-        return { keyId: this.activeKeyId, key: memKey };
-      }
+    const current = activeId ? await this.getDeviceKey(activeId) : null;
+    if (current) {
+      return current;
     }
 
     return LeaderElection.withExclusiveLock(
-      `tabcron:keyinit:${this.namespace}`,
+      scopedName('keyinit', this.namespace),
       async () => {
-        const latestKeyMode = await this.storage.getMeta<string>(this.keyModeMetaName());
-        const latestActiveId =
-          (await this.storage.getMeta<string>(this.activeKeyMetaName())) ?? 'default';
-
-        if (latestKeyMode === 'passphrase') {
-          return this.getMemoryOnlyKey(latestActiveId);
+        const latest = await this.readActiveKeyState();
+        if (latest.keyMode === 'passphrase') {
+          return this.getMemoryOnlyKey(latest.activeId);
         }
-
-        const storageName = this.storageKeyName(latestActiveId);
-        const existing = await this.storage.getKey(storageName);
+        let keyId = latest.activeId ?? 'default';
+        const existing = await this.getDeviceKey(keyId);
         if (existing) {
-          this.keyring.set(latestActiveId, existing);
-          this.activeKeyId = latestActiveId;
-          return { keyId: latestActiveId, key: existing };
+          return existing;
         }
 
+        // The id may already belong to a passphrase or supplied key. Never put a second key on it.
+        if (
+          this.memoryOnlyKeys.has(keyId) ||
+          (await this.storage.getMeta(this.passphraseMetaName(keyId)))
+        ) {
+          keyId = newDeviceKeyId(this.now());
+        }
         const generated = await TabCronCrypto.generateKey();
-        await this.storage.putKey(storageName, generated);
-        await this.storage.putMeta(this.keyModeMetaName(), 'idb');
-        await this.storage.putMeta(this.activeKeyMetaName(), latestActiveId);
-        this.keyring.set(latestActiveId, generated);
-        this.activeKeyId = latestActiveId;
-        return { keyId: latestActiveId, key: generated };
+        await this.storage.putKeyState({
+          key: { id: this.storageKeyName(keyId), value: generated },
+          meta: this.activeKeyMeta('idb', keyId),
+        });
+        this.keyring.set(keyId, generated);
+        this.activeKeyId = keyId;
+        return { keyId, key: generated };
       },
       this.hasLockManagerOverride ? this.lockManager : undefined
     );
+  }
+
+  /** Mode and key id change together, so they must also be read together. */
+  private async readActiveKeyState(): Promise<{ keyMode?: string; activeId?: string }> {
+    const [keyMode, activeId] = (await this.storage.getMetas([
+      this.keyModeMetaName(),
+      this.activeKeyMetaName(),
+    ])) as [string | undefined, string | undefined];
+    return { keyMode, activeId };
+  }
+
+  /** Returns a key stored on this device, never a memory-only key that shares its id. */
+  private async getDeviceKey(keyId: string): Promise<{ keyId: string; key: CryptoKey } | null> {
+    if (this.memoryOnlyKeys.has(keyId)) {
+      return null;
+    }
+    const key = this.keyring.get(keyId) ?? (await this.storage.getKey(this.storageKeyName(keyId)));
+    if (!key) {
+      return null;
+    }
+    this.keyring.set(keyId, key);
+    this.activeKeyId = keyId;
+    return { keyId, key };
   }
 
   /**
@@ -1513,7 +1599,7 @@ export class SchedulerEngine {
   private getMemoryOnlyKey(storedActiveId?: string): { keyId: string; key: CryptoKey } {
     for (const keyId of [storedActiveId, this.activeKeyId]) {
       const key = keyId ? this.keyring.get(keyId) : undefined;
-      if (keyId && key && this.memoryOnlyKeyIds.has(keyId)) {
+      if (keyId && key && this.memoryOnlyKeys.has(keyId)) {
         this.activeKeyId = keyId;
         return { keyId, key };
       }
@@ -1559,7 +1645,10 @@ export class SchedulerEngine {
       if (!isQuotaExceededError(err)) {
         throw err;
       }
-      const prunedRuns = await this.storage.pruneOldestRuns(this.quotaPruneBatchSize);
+      const prunedRuns = await this.storage.pruneOldestRuns(
+        this.quotaPruneBatchSize,
+        this.namespace
+      );
       this.logger.warn(
         'TabCron: QuotaExceededError encountered; pruned oldest run history and retrying write.',
         { namespace: this.namespace, prunedRuns }
@@ -1588,7 +1677,7 @@ export class SchedulerEngine {
 
   private ensureChannel(): void {
     if (!this.channel && !this.disposed && typeof BroadcastChannel !== 'undefined') {
-      this.channel = new BroadcastChannel(`tabcron:events:${this.namespace}`);
+      this.channel = new BroadcastChannel(scopedName('events', this.namespace));
       this.channel.onmessage = (msg) => {
         const ev = msg.data as TabCronEvent | undefined;
         if (!ev || typeof ev.type !== 'string') return;

@@ -1,3 +1,4 @@
+import { scopedName } from './names';
 import type { LeaderElectionOptions } from '../types';
 
 export type LockManagerLike = Pick<LockManager, 'request' | 'query'>;
@@ -25,7 +26,7 @@ export class LeaderElection {
 
   constructor(options: LeaderElectionOptions) {
     const namespace = options.namespace ?? 'default';
-    this.lockName = `tabcron:leader:${namespace}`;
+    this.lockName = scopedName('leader', namespace);
     this.lockManager = options.lockManager;
     this.hasLockManagerOverride = 'lockManager' in options;
     this.logger = options.logger;
@@ -64,9 +65,14 @@ export class LeaderElection {
     const controller = new AbortController();
     this.abortController = controller;
     const { signal } = controller;
+    let promoted = false;
 
     return manager
       .request(this.lockName, { mode: 'exclusive', signal }, async () => {
+        // Browsers can still grant the lock after stop(). The abort event has already fired by
+        // then, so waiting for it would hold the lock until the tab closes.
+        if (signal.aborted) return;
+
         this.leaderStatus = true;
         try {
           await new Promise<void>((resolve) => {
@@ -74,7 +80,11 @@ export class LeaderElection {
             signal.addEventListener('abort', onAbort, { once: true });
 
             Promise.resolve()
-              .then(() => this.onBecomeLeader(signal))
+              .then(() => {
+                if (signal.aborted) return;
+                promoted = true;
+                return this.onBecomeLeader(signal);
+              })
               .catch((err) => {
                 if (this.logger) {
                   this.logger.error('TabCron: Leader execution failed, releasing lock.', {
@@ -89,7 +99,7 @@ export class LeaderElection {
           });
         } finally {
           this.leaderStatus = false;
-          this.onLoseLeader?.();
+          if (promoted) this.onLoseLeader?.();
         }
       })
       .catch((err: unknown) => {
@@ -100,8 +110,8 @@ export class LeaderElection {
       })
       .then(() => undefined)
       .finally(() => {
-        this.leaderStatus = false;
-        this.abortController = null;
+        // A newer start() may already own this field.
+        if (this.abortController === controller) this.abortController = null;
       });
   }
 
@@ -110,6 +120,7 @@ export class LeaderElection {
    */
   public stop(): void {
     this.abortController?.abort();
+    this.abortController = null; // lets start() queue again straight away
   }
 
   /**
@@ -149,7 +160,7 @@ export class LeaderElection {
       let settled = false;
       const lockDone = manager
         .request(
-          `tabcron:job:${namespace}:${jobId}`,
+          scopedName('job', namespace, jobId),
           { mode: 'exclusive', ifAvailable: true },
           (lock) => {
             if (!lock) {
@@ -216,7 +227,7 @@ export class LeaderElection {
     if (!manager || typeof manager.query !== 'function') return false;
 
     const snapshot = await manager.query();
-    const target = `tabcron:job:${namespace}:${jobId}`;
+    const target = scopedName('job', namespace, jobId);
     return snapshot.held?.some((lock) => lock.name === target) ?? false;
   }
 }

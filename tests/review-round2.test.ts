@@ -120,10 +120,9 @@ describe('Code review round 2 (v2.0.0)', () => {
   it('G06 stopping during catch_up does not repeat occurrences that already ran', async () => {
     const a = make();
     let runs = 0;
-    a.registerHandler('x', async () => {
-      runs += 1;
-      if (runs === 3) await a.stop();
-    });
+    a.registerHandler('x', () => { runs += 1; });
+    // Stop once the third run has finished. Stopping inside it would interrupt that run instead.
+    a.onEvent((ev) => { if (ev.type === 'job:completed' && runs === 3) void a.stop(); });
     await a.addJob(job('x', { misfirePolicy: 'catch_up' }));
     t += 5_000; // 5 occurrences due
     await tick(a);
@@ -194,7 +193,8 @@ describe('Code review round 2 (v2.0.0)', () => {
         namespace: 'r2', jobId: 'x', updatedAt: t, encrypted: true,
         state: { alg: 'AES-GCM', keyId: 'lost', iv: new Uint8Array(12), ciphertext: new ArrayBuffer(16) },
       });
-      await ctx.getCheckpoint();
+      // Removed again, or the next attempt would be deferred before it starts.
+      await ctx.getCheckpoint().finally(() => storage.deleteCheckpoint('x', 'r2'));
     });
     await e.addJob(job('x', { maxRetries: 1, retryDelayMs: 5_000 }));
     for (let i = 0; i < 20; i++) { t += 1_000; await tick(e); }
@@ -242,7 +242,8 @@ describe('Code review round 2 (v2.0.0)', () => {
     t = Date.UTC(2026, 0, 1, 0, 0, 30);
     const e = make();
     let runs = 0;
-    e.registerHandler('x', async () => { runs += 1; if (runs === 2) await e.stop(); });
+    e.registerHandler('x', () => { runs += 1; });
+    e.onEvent((ev) => { if (ev.type === 'job:completed' && runs === 2) void e.stop(); });
     await e.addJob(job('x', { misfirePolicy: 'catch_up', schedule: { type: 'cron', expr: '* * * * *' } }));
     t += 4 * 60_000; // 00:01, 00:02, 00:03, 00:04 are due
     await tick(e);
@@ -481,5 +482,106 @@ describe('Code review round 2 (v2.0.0)', () => {
     await sleep(40);
     await client.dispose();
     expect(seen.length).toBe(3);
+  });
+
+  // --- Limits left open by the first round of fixes ---
+
+  it('H01 a failure partway through catch_up keeps the remaining occurrences', async () => {
+    const e = make();
+    let ok = 0;
+    let failed = false;
+    e.registerHandler('x', () => {
+      if (ok === 2 && !failed) { failed = true; throw new Error('503'); }
+      ok += 1;
+    });
+    await e.addJob(job('x', { misfirePolicy: 'catch_up', retryDelayMs: 100, schedule: { type: 'interval', ms: 60_000 } }));
+    t += 5 * 60_000; // 5 occurrences due
+    await tick(e);
+    expect(ok).toBe(2);
+    t += 100;
+    await tick(e);
+    expect(ok).toBe(5);
+    expect((await e.getJob('x'))!.nextRunAt).toBeGreaterThan(t);
+  });
+
+  it('H02 a late scan does not drop the retry of a skip job', async () => {
+    const e = make();
+    let calls = 0;
+    e.registerHandler('x', () => { calls += 1; if (calls === 1) throw new Error('503'); });
+    await e.addJob(job('x', { misfirePolicy: 'skip', retryDelayMs: 100, schedule: { type: 'interval', ms: 3_600_000 } }));
+    t += 3_600_000;
+    await tick(e);
+    t += 60_000; // the tab was throttled well past the grace window
+    await tick(e);
+    expect(calls).toBe(2);
+  });
+
+  it('H03 a crash during a retry still keeps the remaining occurrences', async () => {
+    const e = make();
+    let ok = 0;
+    let failed = false;
+    e.registerHandler('x', () => { if (!failed) { failed = true; throw new Error('503'); } ok += 1; });
+    await e.addJob(job('x', { misfirePolicy: 'catch_up', retryDelayMs: 100, schedule: { type: 'interval', ms: 60_000 } }));
+    t += 3 * 60_000;
+    await tick(e);
+    const rec = (await storage.getJob('x'))!;
+    rec.status = 'running'; // the tab died during the retry
+    await storage.putJob(rec);
+    t += 100;
+    await e.recoverOrphanedJobs();
+    await tick(e);
+    expect(ok).toBe(3);
+  });
+
+  it('H04 resuming a job forgets the occurrence it was retrying', async () => {
+    const e = make();
+    let calls = 0;
+    e.registerHandler('x', () => { calls += 1; if (calls === 1) throw new Error('503'); });
+    await e.addJob(job('x', { misfirePolicy: 'catch_up', schedule: { type: 'interval', ms: 60_000 } }));
+    t += 5 * 60_000;
+    await tick(e);
+    await e.pauseJob('x');
+    await e.resumeJob('x');
+    t += 60_000;
+    await tick(e);
+    expect(calls).toBe(2);
+  });
+
+  it('H05 namespaces and job ids containing a colon do not share locks', async () => {
+    const a = make({ namespace: 'a' });
+    const b = make({ namespace: 'a:b' });
+    let release!: () => void;
+    a.registerHandler('h', () => new Promise<void>((r) => { release = r; }));
+    let ran = false;
+    b.registerHandler('h', () => { ran = true; });
+    await a.addJob(job('b:c', { handler: 'h' }));
+    await b.addJob(job('c', { handler: 'h' }));
+    const running = a.triggerJob('b:c');
+    await sleep(20);
+    await b.triggerJob('c').catch(() => {});
+    release();
+    await running;
+    expect(ran).toBe(true);
+  });
+
+  it('H06 namespaces containing a colon do not share encryption keys', async () => {
+    const a = make({ namespace: 'a' });
+    const b = make({ namespace: 'a:b' });
+    await a.rotateKey({ newKeyId: 'b' });
+    await b.addJob(job('x', { encryptPayload: true, payload: 1 }));
+    const keys = await openDB(storage.name).then(async (db) => { const n = await db.count('keys'); db.close(); return n; });
+    expect(keys).toBe(2);
+  });
+
+  it('H07 triggering a job that is already running rejects instead of resolving silently', async () => {
+    const e = make();
+    let release!: () => void;
+    e.registerHandler('x', () => new Promise<void>((r) => { release = r; }));
+    await e.addJob(job('x'));
+    const first = e.triggerJob('x');
+    await sleep(20);
+    await expect(e.triggerJob('x')).rejects.toThrow(/already running/i);
+    release();
+    await first;
   });
 });

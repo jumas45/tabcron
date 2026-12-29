@@ -284,15 +284,21 @@ npm run examples:dev
 ### `TabCronClient` Methods
 
 - `start()` / `stop()` — Join or release cross-tab leadership while keeping RPC and `BroadcastChannel` reusable.
-- `dispose()` — Permanently detach listeners and close the worker RPC channel / `BroadcastChannel`.
+- `dispose()` — Permanently detach listeners and close the worker RPC channel / `BroadcastChannel`. In direct mode it resolves once interrupted runs have saved their state.
 - `addJob(input)` — Validate schedule, optionally encrypt payload, and persist a job.
 - `pauseJob(jobId)` / `resumeJob(jobId)` / `removeJob(jobId)` — Lifecycle control (`removeJob` atomically deletes job, checkpoint, and run history).
-- `triggerJob(jobId)` — Manually execute a job immediately (even if paused).
+- `triggerJob(jobId)` — Manually execute a job immediately (even if paused). Rejects if the job is already running or its key is locked.
 - `listJobs()` / `getJob(jobId)` / `getRuns(jobId, limit?)` / `getStatus()` — Read state and bounded newest-first run history.
 - `unlockWithPassphrase(passphrase, options?)` — Derive a non-extractable AES-256-GCM key purely in worker memory (PBKDF2-SHA256) without writing key material to IndexedDB.
 - `rotateKey(options?)` — Rotate to a new versioned `keyId` (auto-generated or passphrase-derived) while keeping older keys readable for existing encrypted jobs and checkpoints. Rejects a `newKeyId` that already names a different key.
 - `subscribe(listener)` — Subscribe to `TabCronEvent` (`leader:acquired`, `leader:lost`, `scheduler:woke`, `job:started`, `job:completed`, `job:failed`, `job:dead_letter`, `job:recovered`, `job:updated`, `job:removed`, `crypto:key_rotated`, `storage:quota_recovered`).
 - `TabCronClient.requestPersistentStorage()` / `TabCronClient.getStorageEstimate()` — Safe wrappers around `navigator.storage.persist()` and `navigator.storage.estimate()`.
+
+### Writing Handlers
+
+- **Handlers run at least once.** If a tab closes, or `stop()` is called before a handler finishes, the same occurrence runs again. Make external calls idempotent, for example with a key built from `ctx.jobId` and your own step number.
+- **Pass `ctx.signal` on.** It aborts on timeout and on `stop()`. After that the run is over: checkpoint writes are rejected, and returning normally does not count as success.
+- **Do not ignore `ctx.signal`.** A handler that keeps running keeps the job locked until it returns, so no tab can start that job again in the meantime.
 
 ---
 
@@ -378,7 +384,7 @@ npm run check:docs
 - [docs/use-cases/README.md](./docs/use-cases/README.md) — Detailed Agentic AI use-case architecture guides (`01`–`03`)
 - [AGENTS.md](./AGENTS.md) — Mandatory red-green-refactor TDD workflow and documentation rules
 - [docs/BUILD.md](./docs/BUILD.md) — Build, test, demo, examples studio, and release guide
-- [docs/adr/README.md](./docs/adr/README.md) — Architecture Decision Records (`0001`–`0012`)
+- [docs/adr/README.md](./docs/adr/README.md) — Architecture Decision Records (`0001`–`0014`)
 - [docs/CLAIMS.md](./docs/CLAIMS.md) — Every documented claim and the test that proves it
 - [CHANGELOG.md](./CHANGELOG.md) — Keep a Changelog release history
 
