@@ -1,4 +1,8 @@
-import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import {
+  openDB,
+  type DBSchema,
+  type IDBPDatabase,
+} from 'idb';
 import type {
   CheckpointRecord,
   JobRunRecord,
@@ -7,7 +11,12 @@ import type {
 } from '../types';
 
 export const DEFAULT_DB_NAME = 'tabcron_db_v1';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
+
+const DEFAULT_NAMESPACE = 'default';
+
+/** Jobs and checkpoints are keyed by [namespace, jobId]. */
+type ScopedKey = [namespace: string, jobId: string];
 
 /**
  * Computes an isolated default IndexedDB database name for a given namespace.
@@ -17,18 +26,22 @@ export function defaultDbNameForNamespace(namespace = 'default'): string {
   if (!namespace || namespace === 'default') {
     return DEFAULT_DB_NAME;
   }
-  const safe = namespace.replace(/[^a-zA-Z0-9_-]/g, '_');
+  // Escape rather than replace, so "team/a" and "team_a" never share a database.
+  const safe = namespace.replace(
+    /[^a-zA-Z0-9_-]/g,
+    (ch) => `~${ch.charCodeAt(0).toString(16).padStart(4, '0')}`
+  );
   return `tabcron_db_${safe}_v4`;
 }
 
 interface TabCronDBSchema extends DBSchema {
   jobs: {
-    key: string;
+    key: ScopedKey;
     value: StoredJobRecord;
     indexes: {
+      id: string;
       nextRunAt: number;
       status: JobStatus;
-      namespace: string;
     };
   };
   runs: {
@@ -38,12 +51,14 @@ interface TabCronDBSchema extends DBSchema {
       jobId: string;
       startedAt: number;
       byJobStartedAt: [string, number];
+      byScopedJobStartedAt: [string, string, number];
     };
   };
   checkpoints: {
-    key: string;
+    key: ScopedKey;
     value: CheckpointRecord;
     indexes: {
+      jobId: string;
       updatedAt: number;
     };
   };
@@ -62,6 +77,15 @@ export interface PruneRunsOptions {
   olderThanTimestamp?: number;
 }
 
+/** All keys whose namespace half is `namespace` (arrays sort after strings in IndexedDB). */
+function namespaceRange(namespace: string): IDBKeyRange {
+  return IDBKeyRange.bound([namespace], [namespace, []]);
+}
+
+/**
+ * IndexedDB persistence. Methods taking an optional `namespace` look across all namespaces when
+ * it is omitted, and throw if the job ID then matches more than one.
+ */
 export class TabCronStorage {
   private readonly dbName: string;
   private dbPromise: Promise<IDBPDatabase<TabCronDBSchema>> | null = null;
@@ -73,39 +97,29 @@ export class TabCronStorage {
   private async getDb(): Promise<IDBPDatabase<TabCronDBSchema>> {
     if (!this.dbPromise) {
       this.dbPromise = openDB<TabCronDBSchema>(this.dbName, DB_VERSION, {
-        upgrade(db, _oldVersion, _newVersion, tx) {
-          if (!db.objectStoreNames.contains('jobs')) {
-            const jobStore = db.createObjectStore('jobs', { keyPath: 'id' });
-            jobStore.createIndex('nextRunAt', 'nextRunAt');
-            jobStore.createIndex('status', 'status');
-            jobStore.createIndex('namespace', 'namespace');
-          } else {
-            const jobStore = tx.objectStore('jobs');
-            if (!jobStore.indexNames.contains('namespace')) {
-              jobStore.createIndex('namespace', 'namespace');
-            }
+        upgrade(db) {
+          // Layouts older than v5 were never used outside development, so they are discarded.
+          for (const name of [...db.objectStoreNames]) {
+            db.deleteObjectStore(name);
           }
-          if (!db.objectStoreNames.contains('runs')) {
-            const runStore = db.createObjectStore('runs', { keyPath: 'runId' });
-            runStore.createIndex('jobId', 'jobId');
-            runStore.createIndex('startedAt', 'startedAt');
-            runStore.createIndex('byJobStartedAt', ['jobId', 'startedAt']);
-          } else {
-            const runStore = tx.objectStore('runs');
-            if (!runStore.indexNames.contains('byJobStartedAt')) {
-              runStore.createIndex('byJobStartedAt', ['jobId', 'startedAt']);
-            }
-          }
-          if (!db.objectStoreNames.contains('checkpoints')) {
-            const cpStore = db.createObjectStore('checkpoints', { keyPath: 'jobId' });
-            cpStore.createIndex('updatedAt', 'updatedAt');
-          }
-          if (!db.objectStoreNames.contains('keys')) {
-            db.createObjectStore('keys');
-          }
-          if (!db.objectStoreNames.contains('meta')) {
-            db.createObjectStore('meta');
-          }
+
+          const jobStore = db.createObjectStore('jobs');
+          jobStore.createIndex('id', 'id');
+          jobStore.createIndex('nextRunAt', 'nextRunAt');
+          jobStore.createIndex('status', 'status');
+
+          const cpStore = db.createObjectStore('checkpoints');
+          cpStore.createIndex('jobId', 'jobId');
+          cpStore.createIndex('updatedAt', 'updatedAt');
+
+          const runStore = db.createObjectStore('runs', { keyPath: 'runId' });
+          runStore.createIndex('jobId', 'jobId');
+          runStore.createIndex('startedAt', 'startedAt');
+          runStore.createIndex('byJobStartedAt', ['jobId', 'startedAt']);
+          runStore.createIndex('byScopedJobStartedAt', ['namespace', 'jobId', 'startedAt']);
+
+          db.createObjectStore('keys');
+          db.createObjectStore('meta');
         },
         blocking: () => {
           // Close stale connection if another tab initiates a schema upgrade.
@@ -122,25 +136,44 @@ export class TabCronStorage {
     return this.dbPromise;
   }
 
+  /** Resolves an unscoped job ID to its key, refusing to guess between namespaces. */
+  private async findKey(
+    storeName: 'jobs' | 'checkpoints',
+    jobId: string,
+    namespace?: string
+  ): Promise<ScopedKey | undefined> {
+    if (namespace !== undefined) {
+      return [namespace, jobId];
+    }
+    const db = await this.getDb();
+    const keys =
+      storeName === 'jobs'
+        ? await db.getAllKeysFromIndex('jobs', 'id', jobId)
+        : await db.getAllKeysFromIndex('checkpoints', 'jobId', jobId);
+    if (keys.length > 1) {
+      throw new Error(
+        `TabCron: Job "${jobId}" exists in more than one namespace. Pass the namespace to choose one.`
+      );
+    }
+    return keys[0];
+  }
+
   // --- Jobs ---
 
   public async putJob(job: StoredJobRecord): Promise<void> {
     const db = await this.getDb();
-    await db.put('jobs', job);
+    await db.put('jobs', job, [job.namespace ?? DEFAULT_NAMESPACE, job.id]);
   }
 
-  public async getJob(id: string): Promise<StoredJobRecord | undefined> {
+  public async getJob(id: string, namespace?: string): Promise<StoredJobRecord | undefined> {
     const db = await this.getDb();
-    return db.get('jobs', id);
+    const key = await this.findKey('jobs', id, namespace);
+    return key && db.get('jobs', key);
   }
 
   public async getAllJobs(namespace?: string): Promise<StoredJobRecord[]> {
     const db = await this.getDb();
-    const all = await db.getAll('jobs');
-    if (namespace === undefined) {
-      return all;
-    }
-    return all.filter((job) => (job.namespace ?? 'default') === namespace);
+    return db.getAll('jobs', namespace === undefined ? undefined : namespaceRange(namespace));
   }
 
   public async getJobsByStatus(status: JobStatus, namespace?: string): Promise<StoredJobRecord[]> {
@@ -149,7 +182,7 @@ export class TabCronStorage {
     if (namespace === undefined) {
       return matched;
     }
-    return matched.filter((job) => (job.namespace ?? 'default') === namespace);
+    return matched.filter((job) => job.namespace === namespace);
   }
 
   public async getDueJobs(now: number, namespace?: string): Promise<StoredJobRecord[]> {
@@ -163,21 +196,25 @@ export class TabCronStorage {
       .filter(
         (job) =>
           job.status === 'active' &&
-          (namespace === undefined || (job.namespace ?? 'default') === namespace)
+          (namespace === undefined || job.namespace === namespace)
       )
       .sort((a, b) => a.nextRunAt - b.nextRunAt);
   }
 
-  public async deleteJob(id: string): Promise<void> {
+  public async deleteJob(id: string, namespace?: string): Promise<void> {
     const db = await this.getDb();
+    const key = await this.findKey('jobs', id, namespace);
+    if (!key) return;
     const tx = db.transaction(['jobs', 'checkpoints', 'runs'], 'readwrite');
-    await tx.objectStore('jobs').delete(id);
-    await tx.objectStore('checkpoints').delete(id);
+    await tx.objectStore('jobs').delete(key);
+    await tx.objectStore('checkpoints').delete(key);
 
     const runIndex = tx.objectStore('runs').index('jobId');
     let cursor = await runIndex.openCursor(id);
     while (cursor) {
-      await cursor.delete();
+      if ((cursor.value.namespace ?? DEFAULT_NAMESPACE) === key[0]) {
+        await cursor.delete();
+      }
       cursor = await cursor.continue();
     }
 
@@ -188,17 +225,29 @@ export class TabCronStorage {
 
   public async putRun(run: JobRunRecord): Promise<void> {
     const db = await this.getDb();
-    await db.put('runs', run);
+    await db.put('runs', { ...run, namespace: run.namespace ?? DEFAULT_NAMESPACE });
   }
 
-  public async getRunsForJob(jobId: string, limit?: number): Promise<JobRunRecord[]> {
+  public async getRunsForJob(
+    jobId: string,
+    limit?: number,
+    namespace?: string
+  ): Promise<JobRunRecord[]> {
     const db = await this.getDb();
     const tx = db.transaction('runs', 'readonly');
-    const index = tx.store.index('byJobStartedAt');
-    const range = IDBKeyRange.bound([jobId, -Infinity], [jobId, Infinity]);
     const results: JobRunRecord[] = [];
 
-    let cursor = await index.openCursor(range, 'prev');
+    let cursor =
+      namespace === undefined
+        ? await tx.store
+            .index('byJobStartedAt')
+            .openCursor(IDBKeyRange.bound([jobId, -Infinity], [jobId, Infinity]), 'prev')
+        : await tx.store
+            .index('byScopedJobStartedAt')
+            .openCursor(
+              IDBKeyRange.bound([namespace, jobId, -Infinity], [namespace, jobId, Infinity]),
+              'prev'
+            );
     while (cursor) {
       results.push(cursor.value);
       if (limit !== undefined && results.length >= limit) {
@@ -211,10 +260,13 @@ export class TabCronStorage {
     return results;
   }
 
-  public async pruneRuns(jobId: string, options: PruneRunsOptions): Promise<number> {
+  public async pruneRuns(
+    jobId: string,
+    options: PruneRunsOptions,
+    namespace?: string
+  ): Promise<number> {
     const db = await this.getDb();
-    const runs = await db.getAllFromIndex('runs', 'jobId', jobId);
-    runs.sort((a, b) => b.startedAt - a.startedAt);
+    const runs = await this.getRunsForJob(jobId, undefined, namespace);
 
     const toDelete = new Set<string>();
     if (options.maxRunsPerJob !== undefined && runs.length > options.maxRunsPerJob) {
@@ -266,17 +318,25 @@ export class TabCronStorage {
 
   public async putCheckpoint(checkpoint: CheckpointRecord): Promise<void> {
     const db = await this.getDb();
-    await db.put('checkpoints', checkpoint);
+    await db.put('checkpoints', checkpoint, [
+      checkpoint.namespace ?? DEFAULT_NAMESPACE,
+      checkpoint.jobId,
+    ]);
   }
 
-  public async getCheckpoint(jobId: string): Promise<CheckpointRecord | undefined> {
+  public async getCheckpoint(
+    jobId: string,
+    namespace?: string
+  ): Promise<CheckpointRecord | undefined> {
     const db = await this.getDb();
-    return db.get('checkpoints', jobId);
+    const key = await this.findKey('checkpoints', jobId, namespace);
+    return key && db.get('checkpoints', key);
   }
 
-  public async deleteCheckpoint(jobId: string): Promise<void> {
+  public async deleteCheckpoint(jobId: string, namespace?: string): Promise<void> {
     const db = await this.getDb();
-    await db.delete('checkpoints', jobId);
+    const key = await this.findKey('checkpoints', jobId, namespace);
+    if (key) await db.delete('checkpoints', key);
   }
 
   // --- Encryption Keys ---

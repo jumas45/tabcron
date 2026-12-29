@@ -105,6 +105,8 @@ export type JobHandler<TPayload = unknown, TState = unknown> = (
 export type JobRunStatus = 'success' | 'error' | 'timeout' | 'aborted';
 
 export interface JobRunRecord {
+  /** Namespace that owns the job. Set by the engine. */
+  namespace?: string;
   runId: string;
   jobId: string;
   startedAt: number;
@@ -115,6 +117,8 @@ export interface JobRunRecord {
 }
 
 export interface CheckpointRecord {
+  /** Namespace that owns the job. Set by the engine. */
+  namespace?: string;
   jobId: string;
   updatedAt: number;
   encrypted: boolean;

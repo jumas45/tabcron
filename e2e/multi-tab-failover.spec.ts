@@ -140,15 +140,16 @@ test.describe('TabCron multi-tab E2E failover & encryption', () => {
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
       });
-      const readRecord = (storeName: string, key: string) =>
+      // Storage v5 keys records by [namespace, jobId], so look them up through the job ID index.
+      const readRecord = (storeName: string, indexName: string, key: string) =>
         new Promise<any>((resolve, reject) => {
           const tx = db.transaction(storeName, 'readonly');
-          const req = tx.objectStore(storeName).get(key);
+          const req = tx.objectStore(storeName).index(indexName).get(key);
           req.onsuccess = () => resolve(req.result);
           req.onerror = () => reject(req.error);
         });
-      const job = await readRecord('jobs', 'encrypted-job');
-      const cp = await readRecord('checkpoints', 'encrypted-job');
+      const job = await readRecord('jobs', 'id', 'encrypted-job');
+      const cp = await readRecord('checkpoints', 'jobId', 'encrypted-job');
       db.close();
       return {
         payloadAlg: job?.payload?.alg,

@@ -1,7 +1,8 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { SchedulerEngine, type SchedulerEngineOptions } from '../src/core/scheduler';
-import { TabCronStorage } from '../src/storage/db';
+import { openDB } from 'idb';
+import { TabCronStorage, defaultDbNameForNamespace } from '../src/storage/db';
 import { FakeLockManager } from './helpers/fake-locks';
 import type { JobInput } from '../src/types';
 
@@ -186,7 +187,7 @@ describe('Code review round 2 (v2.0.0)', () => {
       calls += 1;
       // The handler overwrites its own checkpoint with one sealed by a key nobody holds.
       await storage.putCheckpoint({
-        jobId: 'x', updatedAt: t, encrypted: true,
+        namespace: 'r2', jobId: 'x', updatedAt: t, encrypted: true,
         state: { alg: 'AES-GCM', keyId: 'lost', iv: new Uint8Array(12), ciphertext: new ArrayBuffer(16) },
       });
       await ctx.getCheckpoint();
@@ -291,5 +292,72 @@ describe('Code review round 2 (v2.0.0)', () => {
     t += 60_000;
     await tick(e);
     expect((await e.getJob('x'))!.nextRunAt).toBe(t + 60_000);
+  });
+
+  it('G07 the same job id in two namespaces sharing one storage does not overwrite', async () => {
+    const a = make({ namespace: 'app-a' });
+    const b = make({ namespace: 'app-b' });
+    await a.addJob(job('sync', { payload: 'A' }));
+    await b.addJob(job('sync', { payload: 'B' })).catch(() => {});
+    expect((await a.getJob('sync'))?.payload).toBe('A');
+  });
+
+  it('G08 checkpoints and run history do not leak across namespaces', async () => {
+    const a = make({ namespace: 'app-a' });
+    const b = make({ namespace: 'app-b' });
+    a.registerHandler('sync', (ctx) => ctx.saveCheckpoint({ secret: 'A' }));
+    let seen: unknown = null;
+    b.registerHandler('sync', async (ctx) => { seen = await ctx.getCheckpoint(); });
+    await a.addJob(job('sync'));
+    await a.triggerJob('sync');
+    const runsVisibleToB = (await b.getRuns('sync')).length;
+    await b.addJob(job('sync')).catch(() => {});
+    await b.triggerJob('sync').catch(() => {});
+    expect({ seen, runsVisibleToB }).toEqual({ seen: null, runsVisibleToB: 0 });
+  });
+
+  it('G09 different namespaces never map to the same default database', () => {
+    expect(defaultDbNameForNamespace('team/a')).not.toBe(defaultDbNameForNamespace('team_a'));
+  });
+
+  // --- Namespace edge cases ---
+
+  it('replaces a database left by an earlier development version', async () => {
+    const name = `old_${Math.random().toString(36).slice(2)}`;
+    const old = await openDB(name, 4, {
+      upgrade(db) {
+        db.createObjectStore('jobs', { keyPath: 'id' });
+        db.createObjectStore('runs', { keyPath: 'runId' });
+      },
+    });
+    old.close();
+    const fresh = new TabCronStorage(name);
+    const e = make({ storage: fresh });
+    e.registerHandler('x', (ctx) => ctx.saveCheckpoint({ ok: true }));
+    await e.addJob(job('x'));
+    await e.triggerJob('x');
+    expect((await e.getRuns('x'))[0]!.status).toBe('success');
+    await fresh.close();
+  });
+
+  it('removing a job in one namespace leaves the same id in another alone', async () => {
+    const a = make({ namespace: 'app-a' });
+    const b = make({ namespace: 'app-b' });
+    a.registerHandler('sync', (ctx) => ctx.saveCheckpoint({ from: 'A' }));
+    await a.addJob(job('sync'));
+    await b.addJob(job('sync'));
+    await a.triggerJob('sync');
+    await b.removeJob('sync');
+    expect(await b.getJob('sync')).toBeUndefined();
+    expect(await a.getJob('sync')).toBeDefined();
+    expect((await storage.getCheckpoint('sync', 'app-a'))?.state).toEqual({ from: 'A' });
+    expect((await a.getRuns('sync')).length).toBe(1);
+  });
+
+  it('refuses an unscoped storage lookup that matches two namespaces', async () => {
+    await make({ namespace: 'app-a' }).addJob(job('sync'));
+    await make({ namespace: 'app-b' }).addJob(job('sync'));
+    await expect(storage.getJob('sync')).rejects.toThrow(/more than one namespace/i);
+    await expect(storage.deleteJob('sync')).rejects.toThrow(/more than one namespace/i);
   });
 });

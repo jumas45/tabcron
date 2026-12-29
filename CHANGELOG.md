@@ -20,7 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `stop()` cancels runs that are still starting (`G19`).
 - Timing set by `addJob()` or `resumeJob()` during a run is kept when the run finishes (`G21`).
 
+- The same job ID can now exist in several namespaces that share one `TabCronStorage` without overwriting jobs or exposing checkpoints and run history (`G07`, `G08`).
+- Namespaces such as `team/a` and `team_a` no longer share a default database (`G09`).
+
 ### Changed
+- **IndexedDB schema v5:** jobs and checkpoints are keyed by `[namespace, jobId]`. Databases from earlier versions are discarded, not migrated.
+- `TabCronStorage` methods that take a job ID accept an optional `namespace`, and throw if they are called without one and the ID exists in several.
 - `triggerJob()` rejects when the job's key is locked instead of resolving without running.
 - Updated `AGENTS.md` with mandatory full verification commands, pre-code invariants, 10-point failure checklist, `docs/CLAIMS.md` proof rules, independent review policy, and Definition of Done report template.
 

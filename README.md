@@ -41,7 +41,7 @@ flowchart LR
   W1 -->|"Exclusive Lock\ntabcron:leader:<ns>"| WL["Web Locks API\n+ Per-Job & Key-Init Locks"]
   W2 -.->|"Queued for Instant Failover"| WL
 
-  W1 <-->|"jobs · runs · checkpoints · keys · meta\n(AES-256-GCM native binary blobs)"| IDB["IndexedDB (v4 · Namespaced)"]
+  W1 <-->|"jobs · runs · checkpoints · keys · meta\n(AES-256-GCM native binary blobs)"| IDB["IndexedDB (v5 · Namespaced)"]
   W1 -->|"Live TabCronEvents"| BC["BroadcastChannel\ntabcron:events:<ns>"]
   BC --> C1
   BC --> C2
@@ -53,7 +53,7 @@ flowchart LR
 - **Non-blocking per-job dispatch & fenced locking:** Dispatches due jobs independently up to `maxConcurrentJobs` without slow jobs stalling faster ticks, guards execution with `tabcron:job:<namespace>:<jobId>` (held until timed-out handlers actually settle), and fences status/checkpoint writes by active `runId` under `tabcron:jobstate:<namespace>:<jobId>`.
 - **Dedicated Web Worker isolation:** Keeps cron evaluation, encryption, retries, and agent loops completely off the main UI thread via typed `postMessage` RPC, with automatic standby-tab event mirroring in `TabCronClient.subscribe()`.
 - **Wall-clock scheduling & misfire policies:** Powered by [`cron-schedule`](https://www.npmjs.com/package/cron-schedule) (with IANA timezone and DST support) plus fixed intervals. Handles background tab throttling with configurable `skip`, `run_once`, or bounded `catch_up` policies, and preserves live status/timing on reload-safe `addJob()`.
-- **Crash-safe namespaced persistence & recovery sweeps:** Persists `jobs`, `runs`, `checkpoints`, `keys`, and `meta` in IndexedDB v4 via [`idb`](https://www.npmjs.com/package/idb) with per-namespace isolation, compound `[jobId, startedAt]` cursor index, atomic cascade deletion, TTL/count run pruning, and automatic `QuotaExceededError` recovery across jobs, runs, and checkpoints. On leader promotion, orphaned `running` jobs are recovered (preserving paused manual runs and bounding crash loops via `maxCrashRecoveries`), and the leader repeats that check every 30 seconds.
+- **Crash-safe namespaced persistence & recovery sweeps:** Persists `jobs`, `runs`, `checkpoints`, `keys`, and `meta` in IndexedDB v5 via [`idb`](https://www.npmjs.com/package/idb) with per-namespace isolation, compound `[jobId, startedAt]` cursor index, atomic cascade deletion, TTL/count run pruning, and automatic `QuotaExceededError` recovery across jobs, runs, and checkpoints. On leader promotion, orphaned `running` jobs are recovered (preserving paused manual runs and bounding crash loops via `maxCrashRecoveries`), and the leader repeats that check every 30 seconds.
 - **Verified encrypted agent loops with key rotation:** Exposes `ctx.getCheckpoint()`, `ctx.saveCheckpoint()`, and `ctx.clearCheckpoint()` encrypted at rest with **AES-256-GCM** (versioned `keyId`, fresh 12-byte random IV per write, native binary storage, cross-tab `rotateKey()`, and verified OWASP 600,000-iteration PBKDF2 `unlockWithPassphrase()` with locked-vault deferral and zero fallback to on-disk keys).
 - **Enterprise resilience & observability:** Enforces `AbortController` + `Promise.race` timeout preemption (with safe chunked timers beyond 24.8 days), capped jittered exponential backoff, injectable structured logging (`TabCronLogger`), dead-letter callbacks (`onDeadLetter` / `job:dead_letter`), and accurate sleeping-tab wake-drift telemetry (`scheduler:woke`).
 
@@ -262,8 +262,8 @@ npm run examples:dev
 
 | Option | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `namespace` | `string` | `'default'` | Scopes leader lock, per-job locks, key-init lock, and `BroadcastChannel`. |
-| `storage` | `TabCronStorage` | `new TabCronStorage()` | IndexedDB v3 persistence instance (`tabcron_db_v1`). |
+| `namespace` | `string` | `'default'` | Scopes stored jobs, checkpoints, run history, encryption keys, locks, and `BroadcastChannel`. |
+| `storage` | `TabCronStorage` | One database per namespace | IndexedDB v5 persistence instance. The `default` namespace uses `tabcron_db_v1`. |
 | `cryptoKey` | `CryptoKey` | Auto-generated | Optional caller-provided / PBKDF2-derived AES-GCM-256 key. |
 | `logger` | `TabCronLogger` | `console` wrapper | Structured logger (`debug?`, `info?`, `warn`, `error`) for internal diagnostics. |
 | `onDeadLetter` | `(info: DeadLetterInfo) => void \| Promise<void>` | `undefined` | Dead-letter callback invoked when a job exhausts `maxRetries` and fails permanently. |

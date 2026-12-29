@@ -413,7 +413,6 @@ export class SchedulerEngine {
   ): Promise<{ keyId: string }> {
     const keyId = options.keyId ?? 'passphrase';
     const metaKey = this.passphraseMetaName(keyId);
-    const legacySaltKey = `tabcron:salt:${this.namespace}:${keyId}`;
 
     const derivedKey = await LeaderElection.withExclusiveLock(
       `tabcron:saltinit:${this.namespace}:${keyId}`,
@@ -433,14 +432,14 @@ export class SchedulerEngine {
           );
 
           try {
-            const verified = await this.cryptoHelper.decryptJSON<PassphraseVerifierPayload>(
+            const proof = await this.cryptoHelper.decryptJSON<PassphraseVerifierPayload>(
               candidateKey,
               existingMeta.verifier
             );
             if (
-              verified.kind !== 'tabcron-verifier' ||
-              verified.namespace !== this.namespace ||
-              verified.keyId !== keyId
+              proof.kind !== 'tabcron-verifier' ||
+              proof.namespace !== this.namespace ||
+              proof.keyId !== keyId
             ) {
               throw new Error('Verifier payload mismatch');
             }
@@ -455,14 +454,8 @@ export class SchedulerEngine {
           return candidateKey;
         }
 
-        // First-time initialization (or upgrade from legacy salt-only record)
-        const legacySalt = await this.storage.getMeta<Uint8Array>(legacySaltKey);
-        const salt =
-          legacySalt instanceof Uint8Array && legacySalt.byteLength > 0
-            ? legacySalt
-            : TabCronCrypto.generateSalt();
+        const salt = TabCronCrypto.generateSalt();
         const iterations = options.iterations ?? DEFAULT_PBKDF2_ITERATIONS;
-
         const key = await TabCronCrypto.deriveKeyFromPassphrase(passphrase, salt, iterations);
         const verifier = await this.cryptoHelper.encryptJSON<PassphraseVerifierPayload>(
           key,
@@ -552,16 +545,14 @@ export class SchedulerEngine {
 
     const record = await this.withJobStateLock(input.id, async () => {
       const now = this.now();
-      const existing = await this.storage.getJob(input.id);
-      const isSameNamespaceExisting =
-        existing !== undefined && (existing.namespace ?? 'default') === this.namespace;
-      const preserveLiveState = isSameNamespaceExisting && !input.overwrite;
+      const existing = await this.getJob(input.id);
+      const preserveLiveState = existing !== undefined && !input.overwrite;
 
       const scheduleUnchanged =
-        preserveLiveState && schedulesEqual(existing.schedule, input.schedule);
+        preserveLiveState && schedulesEqual(existing!.schedule, input.schedule);
 
       const nextRunAt = scheduleUnchanged
-        ? existing.nextRunAt
+        ? existing!.nextRunAt
         : computeNextRunAt(input.schedule, now);
 
       const nextRecord: StoredJobRecord = {
@@ -578,13 +569,13 @@ export class SchedulerEngine {
         encryptCheckpoints: input.encryptCheckpoints ?? false,
         payload: storedPayload,
         nextRunAt,
-        lastRunAt: preserveLiveState ? existing.lastRunAt : undefined,
-        consecutiveFailures: preserveLiveState ? (existing.consecutiveFailures ?? 0) : 0,
-        activeRunId: preserveLiveState ? existing.activeRunId : undefined,
-        previousStatus: preserveLiveState ? existing.previousStatus : undefined,
-        crashCount: preserveLiveState ? (existing.crashCount ?? 0) : 0,
-        status: preserveLiveState ? existing.status : (input.status ?? 'active'),
-        createdAt: preserveLiveState ? existing.createdAt : now,
+        lastRunAt: preserveLiveState ? existing!.lastRunAt : undefined,
+        consecutiveFailures: preserveLiveState ? (existing!.consecutiveFailures ?? 0) : 0,
+        activeRunId: preserveLiveState ? existing!.activeRunId : undefined,
+        previousStatus: preserveLiveState ? existing!.previousStatus : undefined,
+        crashCount: preserveLiveState ? (existing!.crashCount ?? 0) : 0,
+        status: preserveLiveState ? existing!.status : (input.status ?? 'active'),
+        createdAt: preserveLiveState ? existing!.createdAt : now,
         updatedAt: now,
       };
 
@@ -610,15 +601,11 @@ export class SchedulerEngine {
   }
 
   public async getJob(jobId: string): Promise<StoredJobRecord | undefined> {
-    const job = await this.storage.getJob(jobId);
-    if (!job || (job.namespace ?? 'default') !== this.namespace) {
-      return undefined;
-    }
-    return job;
+    return this.storage.getJob(jobId, this.namespace);
   }
 
   public async getRuns(jobId: string, limit?: number): Promise<JobRunRecord[]> {
-    return this.storage.getRunsForJob(jobId, limit);
+    return this.storage.getRunsForJob(jobId, limit, this.namespace);
   }
 
   public async pauseJob(jobId: string): Promise<void> {
@@ -654,7 +641,7 @@ export class SchedulerEngine {
       if (!existing) {
         return;
       }
-      await this.storage.deleteJob(jobId);
+      await this.storage.deleteJob(jobId, this.namespace);
       this.emit({ type: 'job:removed', jobId, timestamp: this.now() });
     });
   }
@@ -753,6 +740,7 @@ export class SchedulerEngine {
     try {
       await this.withQuotaRecovery(() =>
         this.storage.putRun({
+          namespace: this.namespace,
           runId: result.runId,
           jobId,
           startedAt: result.startedAt,
@@ -962,7 +950,7 @@ export class SchedulerEngine {
     if (!job.encryptCheckpoints) {
       return null;
     }
-    const checkpoint = await this.storage.getCheckpoint(job.id);
+    const checkpoint = await this.storage.getCheckpoint(job.id, this.namespace);
     if (checkpoint?.encrypted && isEncryptedBlob(checkpoint.state)) {
       await this.resolveDecryptionKey(checkpoint.state.keyId);
     }
@@ -1130,7 +1118,7 @@ export class SchedulerEngine {
           signal: controller.signal,
           payload,
           getCheckpoint: async <TState = unknown>(): Promise<TState | null> => {
-            const cp = await this.storage.getCheckpoint(job.id);
+            const cp = await this.storage.getCheckpoint(job.id, this.namespace);
             if (!cp) return null;
             if (cp.encrypted && isEncryptedBlob(cp.state)) {
               const key = await this.resolveDecryptionKey(cp.state.keyId);
@@ -1150,6 +1138,7 @@ export class SchedulerEngine {
               await assertActiveRunFenced();
               await this.withQuotaRecovery(() =>
                 this.storage.putCheckpoint({
+                  namespace: this.namespace,
                   jobId: job.id,
                   updatedAt: this.now(),
                   encrypted,
@@ -1161,7 +1150,7 @@ export class SchedulerEngine {
           clearCheckpoint: async (): Promise<void> => {
             await this.withJobStateLock(job.id, async () => {
               await assertActiveRunFenced();
-              await this.storage.deleteCheckpoint(job.id);
+              await this.storage.deleteCheckpoint(job.id, this.namespace);
             });
           },
         };
@@ -1224,6 +1213,7 @@ export class SchedulerEngine {
         try {
           await this.withQuotaRecovery(() =>
             this.storage.putRun({
+              namespace: this.namespace,
               runId,
               jobId: job.id,
               startedAt,
@@ -1332,6 +1322,7 @@ export class SchedulerEngine {
         try {
           await this.withQuotaRecovery(() =>
             this.storage.putRun({
+              namespace: this.namespace,
               runId,
               jobId: job.id,
               startedAt,
@@ -1551,11 +1542,15 @@ export class SchedulerEngine {
   }
 
   private async pruneJobRuns(jobId: string, now: number): Promise<void> {
-    await this.storage.pruneRuns(jobId, {
-      maxRunsPerJob: this.maxRunsPerJob,
-      olderThanTimestamp:
-        this.runRetentionMs !== undefined ? now - this.runRetentionMs : undefined,
-    });
+    await this.storage.pruneRuns(
+      jobId,
+      {
+        maxRunsPerJob: this.maxRunsPerJob,
+        olderThanTimestamp:
+          this.runRetentionMs !== undefined ? now - this.runRetentionMs : undefined,
+      },
+      this.namespace
+    );
   }
 
   private ensureChannel(): void {
