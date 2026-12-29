@@ -64,6 +64,22 @@ Because browser crash failover guarantees **at-least-once** execution for an int
 - **Deduplicate by stage ID:** Store `completedStages: string[]` inside the checkpoint so re-running a stage after a crash right before `saveCheckpoint()` safely skips already-collected artifacts.
 - **Honor `ctx.signal`:** Pass `ctx.signal` into every `fetch()` call so timeouts and leadership releases cancel in-flight HTTP/LLM requests cleanly.
 
+## Test It for Several Days with Real Data
+
+The sample pipeline finishes in under a second, so it cannot show whether TabCron copes with real use. The live mode can:
+
+1. Run `npm run examples:dev`, open the **02 · Deep Research Agent** tab, and choose **Live GitHub data**.
+2. Enter up to five public repositories and click **Start Watching**. It checks them every 10 minutes and pauses 5 seconds before each request, so runs last long enough to be interrupted.
+3. Keep one or two tabs open for a few days. Close tabs, let the computer sleep, and go offline now and then. If the dev server stops, start it again on the same port to keep the results.
+4. Read the **Health Check**. It uses its own log instead of TabCron's run history, because a bug that loses runs could lose history too. **Copy Report** puts the details on the clipboard.
+
+What to know when reading it:
+
+- A run is expected only while at least one tab was awake for the whole two-minute grace period. Tabs taken out of the election with **Release Lock** do not count.
+- Failed attempts and interrupted runs are normal when you go offline or close a tab. They become a problem only if nobody picks the run up again.
+- If a tab closes in the moment between finishing a run and saving that fact, the run repeats. TabCron promises at least once, so a rare single repeat is within its limits. More than that is a bug.
+- The live mode calls no LLM. Doing that from a browser would expose your API key, so it needs a small server in between.
+
 ## Try It Live
 
 Run `npm run examples:dev` and open the **02 · Deep Research Agent** tab to watch a 5-stage encrypted research loop advance step-by-step, inject simulated LLM `429` rate limits, and reload or close the leader tab mid-run to verify seamless checkpoint resumption.

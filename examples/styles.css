@@ -432,6 +432,62 @@ h1 {
   color: var(--accent-danger);
 }
 
+/* Live demo */
+a.record-title {
+  color: var(--accent-leader);
+}
+
+.mode-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin: 0 0 14px;
+  padding: 0;
+  border: 0;
+}
+
+.mode-switch legend {
+  margin-bottom: 6px;
+  padding: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.live-message {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--ink-secondary);
+}
+
+.live-message:empty {
+  display: none;
+}
+
+.check-list {
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.check-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-hairline);
+  font-size: 0.84rem;
+}
+
+.check-times {
+  flex-basis: 100%;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--accent-danger);
+}
+
 /* Outputs */
 .output-block {
   margin-top: 14px;

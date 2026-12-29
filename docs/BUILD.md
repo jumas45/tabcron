@@ -61,7 +61,7 @@ Install browser engines once (if not already present):
 npx playwright install chromium firefox webkit
 ```
 
-Run the cross-browser suite (each spec in Chromium, Firefox, and WebKit) covering the v1 database upgrade, Web Locks leader election, leader crash failover, checkpoint resumption, AES-256-GCM at-rest verification, live key rotation, `BroadcastChannel` event mirroring, DOM control stability under rapid ticks, and all three live Agentic AI Examples Studio flows:
+Run the cross-browser suite (each spec in Chromium, Firefox, and WebKit) covering the v1 database upgrade, Web Locks leader election, leader crash failover, checkpoint resumption, AES-256-GCM at-rest verification, live key rotation, `BroadcastChannel` event mirroring, DOM control stability under rapid ticks, all three live Agentic AI Examples Studio flows, and the live GitHub demo with a stand-in for GitHub:
 
 ```bash
 npm run test:e2e

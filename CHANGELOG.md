@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Examples Studio: demo 02 can watch real GitHub repositories for new and updated issues, with a health check that reports missed, repeated, overlapping, dropped, or stuck runs from its own log. The sample data mode is unchanged.
+
 ## [2.0.0] - 2026-12-29
 
 ### Breaking Changes
