@@ -1063,6 +1063,7 @@ export class SchedulerEngine {
 
     let releaseJobLock: () => Promise<void> = async () => {};
     let lingeringHandler: Promise<void> | null = null;
+    let handlerSettled = false;
 
     try {
       const acquired = await LeaderElection.acquireJobLock(
@@ -1137,7 +1138,6 @@ export class SchedulerEngine {
 
       let timedOut = false;
       let cancelTimeout: () => void = () => {};
-      let handlerSettled = false;
       // True once stop() has cut this run short, as opposed to arriving after the handler finished.
       let interrupted = false;
 
@@ -1342,6 +1342,7 @@ export class SchedulerEngine {
 
         return true;
       } catch (err) {
+        cancelTimeout();
         const finishedAt = this.now();
 
         // Stopped before the handler was even called.
@@ -1477,7 +1478,9 @@ export class SchedulerEngine {
       }
     } finally {
       this.activeRunControls.delete(runControl);
-      if (lingeringHandler) {
+      // Most handlers have reacted to the signal by now. Wait for the release then, so the job can
+      // be started again as soon as this run is reported as over.
+      if (lingeringHandler && !handlerSettled) {
         void lingeringHandler.then(releaseJobLock, releaseJobLock);
       } else {
         await releaseJobLock();

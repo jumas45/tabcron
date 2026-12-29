@@ -67,6 +67,7 @@ Every behavior, security, performance, or compatibility claim in the docs needs 
 | A failure just before `stop()` still counts | CHANGELOG | `tests/review-gemini-2.test.ts` "R5" |
 | Device keys never share an ID with another key, and key state is read as one | CHANGELOG (`J26`, `J27`) | `tests/review-gemini-2.test.ts` "R3a", "R3b", "R3c", "R4"; `tests/review-round3.test.ts` J26, J27 |
 | `dispose()` leaves nothing running | CHANGELOG (`J24`, `J25`) | `tests/review-gemini-2.test.ts` "R2"; `tests/review-round3.test.ts` J24, J25 |
+| A job can be started again as soon as its stopped or timed-out run is over | ADR 0014 | `tests/review-gemini-3.test.ts` "B1a", "B1b", "B1c" |
 | No known vulnerabilities in dependencies | README badge | `.github/workflows/ci.yml` "npm audit" |
 
 Minimum browser versions in the README come from published support tables. No test covers them.

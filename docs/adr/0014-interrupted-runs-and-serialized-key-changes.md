@@ -5,12 +5,12 @@
 
 ## Context
 
-Two rounds of independent review found 21 defects. Most had two causes. After `stop()`, a run stayed half alive: its timeout could still fail the job, and a handler that returned early was recorded as a success. And key changes used two different locks and several transactions, so tabs could interleave or leave a half-finished change behind.
+Independent review found 22 defects over three rounds. Most had two causes. After `stop()`, a run stayed half alive: its timeout could still fail the job, and a handler that returned early was recorded as a success. And key changes used two different locks and several transactions, so tabs could interleave or leave a half-finished change behind.
 
 ## Decision
 
 1. **`stop()` ends a run at once.** Its state is restored and the occurrence stays due. A handler that had already returned or thrown counts as finished. Any other outcome is discarded.
-2. **The job lock outlives the run.** It is released only after the run's state is saved and the handler has returned, including after `dispose()`.
+2. **The job lock outlives the run.** It is released only after the run's state is saved and the handler has returned, including after `dispose()`. If the handler has already returned by then, the run waits for the release, so the job can be started again at once.
 3. **One lock (`keyinit`) and one transaction per key change** in a namespace. Key mode and active key are also read in one transaction. A generated device key takes a fresh ID if the default one is taken.
 4. **Manual runs never change whether a job is scheduled.** A paused or failed job keeps that status whatever happens.
 5. **Quota recovery only deletes history of its own namespace.**
