@@ -97,6 +97,20 @@ Checks that every row in `docs/CLAIMS.md` names proof that exists, type-checks e
 npm run check:docs
 ```
 
+## Long-Run Test
+
+Runs the live GitHub demo for hours in a real browser. Along the way it closes and reloads tabs, goes offline, freezes the whole browser (close to a computer going to sleep) and crashes it. Then the demo's health check must find no missed, repeated, overlapping, dropped or stuck runs.
+
+On GitHub, open **Actions > Long Run > Run workflow**. It also runs on pull requests that change the test or the health check. Each job log ends with a `RESULT` line.
+
+To try the test itself on Linux for a few minutes, without calling GitHub:
+
+```bash
+SOAK_FAKE_GITHUB=1 SOAK_MINUTES=30 npx playwright test -c playwright.soak.config.ts
+```
+
+It does not cover a computer that really sleeps, or a browser slowing down background tabs.
+
 ## Release Checklist
 
 1. Ensure `npm audit` (0 vulnerabilities), `npm test`, `npm run test:e2e` (Chromium + Firefox + WebKit), `npm run typecheck`, `npm run build`, `npm run check:docs`, `npm run demo:build`, and `npm run examples:build` all pass cleanly.

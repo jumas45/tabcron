@@ -22,6 +22,10 @@ export function readLiveSettings(params: URLSearchParams): LiveSettings {
   if (Number.isInteger(testSeconds) && testSeconds > 0 && testSeconds < 60) {
     return { everyMs: testSeconds * 1_000, graceMs: testSeconds * 500, pauseMs: 20, heartbeatMs: 200 };
   }
+  // The long-run test. The grace covers TabCron's longest wait between retries, about 72 seconds.
+  if (testSeconds === 120) {
+    return { everyMs: 120_000, graceMs: 90_000, pauseMs: 5_000, heartbeatMs: 5_000 };
+  }
   return { everyMs: 600_000, graceMs: 120_000, pauseMs: 5_000, heartbeatMs: 15_000 };
 }
 

@@ -61,13 +61,15 @@ flowchart LR
 
 ## Installation
 
-Install directly from GitHub (`prepare` builds `dist/` automatically):
+```bash
+npm install tabcron
+```
+
+To use the latest code from GitHub instead, which builds itself on install:
 
 ```bash
 npm install github:jumas45/tabcron
 ```
-
-*(Once published to the npm registry: `npm install tabcron`.)*
 
 > **Browser requirements:** Module Web Workers (`new Worker(..., { type: 'module' })`) + Web Locks + IndexedDB + BroadcastChannel + Web Crypto require **`Chrome 80+`, `Edge 80+`, `Firefox 114+`, `Safari 15.4+`** (classic worker bundles support `Chrome 69+`, `Edge 79+`, `Firefox 96+`, `Safari 15.4+`).
 
