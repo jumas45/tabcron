@@ -1,6 +1,6 @@
 {
   "name": "tabcron",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Zero-backend, client-side browser task scheduler and resumable background agent loop library using TypeScript, Web Workers, IndexedDB, Web Locks API, and Web Crypto API (AES-GCM).",
   "license": "MIT",
   "homepage": "https://github.com/jumas45/tabcron#readme",
