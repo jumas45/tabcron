@@ -7,7 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `maxCrashRecoveries` engine option: how many consecutive tab closures or crashes a job survives before it is dead-lettered (default: `maxRetries`, minimum 1).
+
+### Fixed
+- A locked encryption key now defers a job before its handler starts, so a locked vault no longer re-runs side effects on every tick (`G01`).
+- After another tab rotates the passphrase, the leader keeps writing with the passphrase key it already holds until the new one is unlocked there (`G02`).
+- Due jobs queue for free slots, so locked or hung jobs no longer starve healthy ones (`G03`, `G04`) and `skip` jobs waiting for a slot are no longer dropped (`G05`).
+- An interrupted `catch_up` resumes at the next occurrence instead of repeating finished ones (`G06`).
+- Closing a tab mid-run no longer uses up retries or dead-letters a `maxRetries: 0` job (`G17`).
+- The leader looks for jobs orphaned by other tabs every 30 seconds, not only when it is elected (`G18`).
+- `stop()` cancels runs that are still starting (`G19`).
+- Timing set by `addJob()` or `resumeJob()` during a run is kept when the run finishes (`G21`).
+
 ### Changed
+- `triggerJob()` rejects when the job's key is locked instead of resolving without running.
 - Updated `AGENTS.md` with mandatory full verification commands, pre-code invariants, 10-point failure checklist, `docs/CLAIMS.md` proof rules, independent review policy, and Definition of Done report template.
 
 ## [2.0.0] - 2026-12-28
