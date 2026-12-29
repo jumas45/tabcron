@@ -56,6 +56,7 @@
     "prepare": "npm run build",
     "prepublishOnly": "npm run typecheck && npm test && npm run build",
     "typecheck": "tsc --noEmit",
+    "check:docs": "node scripts/check-claims.mjs && node scripts/check-readme.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "demo:dev": "vite --config vite.demo.config.ts --port 4173 --strictPort",

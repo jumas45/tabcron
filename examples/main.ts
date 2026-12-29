@@ -564,8 +564,13 @@ async function main(): Promise<void> {
   });
 
   btnComplianceRotate.addEventListener('click', async () => {
-    const { keyId } = await client.rotateKey();
-    complianceKeyMetaEl.textContent = `active key: ${keyId}`;
+    try {
+      const { keyId } = await client.rotateKey();
+      complianceKeyMetaEl.textContent = `active key: ${keyId}`;
+    } catch (err) {
+      // Expected after unlocking the Portal Copilot vault: its key must not move to disk.
+      complianceKeyMetaEl.textContent = err instanceof Error ? err.message : String(err);
+    }
   });
 
   await client.start();

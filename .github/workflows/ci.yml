@@ -49,6 +49,9 @@ jobs:
       - name: Install Playwright browsers (Chromium, Firefox, WebKit)
         run: npx playwright install --with-deps chromium firefox webkit
 
+      - name: Check documented claims and run README samples against the packed library
+        run: npm run check:docs -- --all-browsers
+
       - name: Run cross-browser multi-tab E2E tests
         run: npm run test:e2e
 

@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `allowDeviceKey` option on `rotateKey()`.
+- `npm run check:docs`, also run in CI: checks `docs/CLAIMS.md` and runs the README samples against the packed library.
 - `maxCrashRecoveries` engine option: how many consecutive tab closures or crashes a job survives before it is dead-lettered (default: `maxRetries`, minimum 1).
 
 ### Fixed
@@ -23,6 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The same job ID can now exist in several namespaces that share one `TabCronStorage` without overwriting jobs or exposing checkpoints and run history (`G07`, `G08`).
 - Namespaces such as `team/a` and `team_a` no longer share a default database (`G09`).
 
+- `rotateKey()` without a passphrase no longer moves a passphrase or caller-supplied key to a key stored on disk (`G13`).
+- A key set with `setEncryptionKey()` is used for new writes even when a stored key exists (`G14`).
+- Unlocking an older key with `makeActive: false` no longer blocks new encrypted writes (`G15`).
+- `rotateKey()` refuses a key ID that already exists instead of destroying the old key (`G16`).
+- The README Quick Start no longer waits for Firefox's storage permission prompt before starting the scheduler.
+- `subscribe()` delivers each event once, whichever copy arrives first (`G20`).
+
 ### Changed
 - **IndexedDB schema v5:** jobs and checkpoints are keyed by `[namespace, jobId]`. Databases from earlier versions are discarded, not migrated.
 - `TabCronStorage` methods that take a job ID accept an optional `namespace`, and throw if they are called without one and the ID exists in several.
@@ -32,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.0.0] - 2026-12-28
 
 ### Breaking Changes
+- **`setEncryptionKey()` argument order:** changed from `(keyId, key, options)` to `(key, keyId, makeActive)`. This entry was missing when 2.0.0 was released.
 - **Non-blocking `SchedulerEngine.tick()`:** `tick()` now scans and dispatches due jobs independently into an engine-wide bounded concurrency pool without awaiting slow handlers; call `await engine.waitForIdle()` to drain in-flight jobs in tests or shutdown flows (see ADR `0009`).
 - **Reload-safe `addJob()`:** Calling `addJob()` with an existing `id` in the same namespace now preserves live `status`, unchanged `nextRunAt`, `lastRunAt`, and `consecutiveFailures` across page reloads. Pass `overwrite: true` to explicitly reset them.
 - **IndexedDB v4 Namespace Isolation:** Upgraded IndexedDB schema to v4 (`namespace` index on `jobs`), defaulted non-`"default"` namespaces to isolated DB names (`defaultDbNameForNamespace`), and scoped all queries and recovery sweeps strictly to the engine's namespace.

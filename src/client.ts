@@ -58,8 +58,8 @@ export class TabCronClient {
   private readonly logger?: TabCronClientOptions['logger'];
   private readonly listeners = new Set<EventListener>();
   private readonly pending = new Map<number, PendingRpc>();
-  private readonly seenEvents = new Set<string>();
-  private readonly seenEventOrder: string[] = [];
+  /** Recent events with how many copies arrived from this tab's engine and from the broadcast. */
+  private readonly seenEvents = new Map<string, { local: number; broadcast: number }>();
   private nextRequestId = 1;
   private readonly onWorkerMessage?: (event: MessageEvent) => void;
   private unsubscribeDirectEvents?: () => void;
@@ -120,6 +120,8 @@ export class TabCronClient {
 
   /**
    * Opt-in helper calling `navigator.storage.persist()` to reduce browser IndexedDB eviction risk.
+   * Firefox prompts the user, and the promise stays pending until they answer, so do not make
+   * `start()` wait for it.
    */
   public static async requestPersistentStorage(
     ...args: [storageManager?: StoragePersistLike]
@@ -357,16 +359,16 @@ export class TabCronClient {
 
   private dispatchEvent(event: TabCronEvent, isLocal: boolean): void {
     const key = eventDedupKey(event);
-    if (!isLocal && this.seenEvents.has(key)) {
-      return;
+    const counts = this.seenEvents.get(key) ?? { local: 0, broadcast: 0 };
+    const delivered = Math.max(counts.local, counts.broadcast);
+    counts[isLocal ? 'local' : 'broadcast'] += 1;
+    this.seenEvents.set(key, counts);
+    if (this.seenEvents.size > 250) {
+      this.seenEvents.delete(this.seenEvents.keys().next().value!);
     }
-    if (!this.seenEvents.has(key)) {
-      this.seenEvents.add(key);
-      this.seenEventOrder.push(key);
-      if (this.seenEventOrder.length > 250) {
-        const oldest = this.seenEventOrder.shift()!;
-        this.seenEvents.delete(oldest);
-      }
+    // This tab's own events arrive on both paths in either order. Deliver the first copy only.
+    if (Math.max(counts.local, counts.broadcast) === delivered) {
+      return;
     }
 
     for (const listener of this.listeners) {

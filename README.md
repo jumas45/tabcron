@@ -127,8 +127,9 @@ const client = new TabCronClient({
   worker,
 });
 
-// Optional: reduce browser storage eviction risk
-await TabCronClient.requestPersistentStorage();
+// Optional: reduce browser storage eviction risk. Do not await this before start():
+// Firefox asks the user first, and the promise stays pending until they answer.
+void TabCronClient.requestPersistentStorage();
 
 // Subscribe to live job & leadership lifecycle events
 const unsubscribe = client.subscribe((event) => {
@@ -179,7 +180,7 @@ await client.start();
 
 ## Enterprise Production Setup
 
-TabCron is hardened for multi-thousand-seat enterprise deployments with zero-downtime key rotation, in-worker SSO/passphrase key derivation, structured logging, dead-letter forwarding, sleeping-tab telemetry, and automatic `QuotaExceededError` self-healing:
+For larger deployments, TabCron supports key rotation while jobs keep running, in-worker SSO/passphrase key derivation, structured logging, dead-letter forwarding, sleeping-tab telemetry, and automatic `QuotaExceededError` self-healing:
 
 ```ts
 // enterprise.worker.ts
@@ -207,7 +208,9 @@ const host = createSchedulerWorkerHost(self, {
 ```
 
 ```ts
-// main.ts — In-worker SSO key unlock, zero-downtime rotation & telemetry
+// main.ts: in-worker SSO key unlock, key rotation & telemetry
+import { TabCronClient } from 'tabcron';
+
 await client.unlockWithPassphrase(ssoDerivedSecret, { keyId: 'sso-2026-q4' });
 
 // Rotate quarterly without breaking decryption of existing jobs or checkpoints
@@ -229,12 +232,12 @@ if (quota && quota.usageRatio > 0.8) {
 }
 ```
 
-| Enterprise Pillar | Built-In Guarantee |
+| Area | What TabCron does |
 | :--- | :--- |
 | **Concurrency & Isolation** | Bounded `maxConcurrentJobs` pool; missing-handler errors isolated per job; stale-write checks prevent pausing/deleting races and job resurrection. |
-| **Zero-Downtime Crypto** | Versioned `EncryptedBlob.keyId`, atomic `tabcron:keyinit:<ns>` lock, in-worker PBKDF2 unlock (`unlockWithPassphrase`), and `rotateKey()`. |
+| **Key Rotation** | Versioned `EncryptedBlob.keyId`, atomic `tabcron:keyinit:<ns>` lock, in-worker PBKDF2 unlock (`unlockWithPassphrase`), and `rotateKey()`. |
 | **Backpressure & Resilience** | `Promise.race` timeout preemption, jittered capped backoff, dead-letter callbacks (`onDeadLetter`), and `QuotaExceededError` self-healing. |
-| **Supply Chain & QA** | 2 minimal runtime deps (`cron-schedule`, `idb`), **0 `npm audit` CVEs**, 105 Vitest unit/integration tests, and 30 cross-browser Playwright E2E tests (Chromium, Firefox, WebKit) gated in GitHub Actions CI. |
+| **Supply Chain & QA** | 2 minimal runtime deps (`cron-schedule`, `idb`), **0 `npm audit` CVEs**, Vitest unit and integration tests, and Playwright E2E tests in Chromium, Firefox, and WebKit, all gated in GitHub Actions CI. Documented claims map to tests in [`docs/CLAIMS.md`](./docs/CLAIMS.md). |
 
 ---
 
@@ -246,7 +249,7 @@ TabCron includes full architectural guides under [`docs/use-cases/`](./docs/use-
 | :---: | :--- | :--- | :--- |
 | **01** | **Zero-Backend Enterprise Portal Copilot** | Single-leader Web Locks polling across open intranet tabs, in-worker SSO/PBKDF2 unlock (`unlockWithPassphrase`), encrypted delta cursors, and `BroadcastChannel` standby mirroring. | [Guide](./docs/use-cases/01-enterprise-portal-copilot.md) · [`portal-copilot.ts`](./examples/agents/portal-copilot.ts) |
 | **02** | **Crash-Resilient Deep Research Agent** | 5-stage checkpointed synthesis (`plan → fetch → extract → verify → synthesize`), automatic jittered retry recovery on LLM HTTP `429` bursts, timeout preemption, and `onDeadLetter` escalation. | [Guide](./docs/use-cases/02-resumable-research-agent.md) · [`research-agent.ts`](./examples/agents/research-agent.ts) |
-| **03** | **Local-First Compliance & Second Brain Agent** | On-device PII/credential redaction inside the Dedicated Worker, bounded encrypted memory compaction, live zero-downtime AES-256-GCM key rotation (`rotateKey`), and raw IndexedDB zero-plaintext verification. | [Guide](./docs/use-cases/03-local-first-compliance-brain.md) · [`compliance-brain.ts`](./examples/agents/compliance-brain.ts) |
+| **03** | **Local-First Compliance & Second Brain Agent** | On-device PII/credential redaction inside the Dedicated Worker, bounded encrypted memory compaction, live AES-256-GCM key rotation (`rotateKey`), and raw IndexedDB zero-plaintext verification. | [Guide](./docs/use-cases/03-local-first-compliance-brain.md) · [`compliance-brain.ts`](./examples/agents/compliance-brain.ts) |
 
 Run all three live interactive blueprints locally:
 
@@ -287,7 +290,7 @@ npm run examples:dev
 - `triggerJob(jobId)` — Manually execute a job immediately (even if paused).
 - `listJobs()` / `getJob(jobId)` / `getRuns(jobId, limit?)` / `getStatus()` — Read state and bounded newest-first run history.
 - `unlockWithPassphrase(passphrase, options?)` — Derive a non-extractable AES-256-GCM key purely in worker memory (PBKDF2-SHA256) without writing key material to IndexedDB.
-- `rotateKey(options?)` — Rotate to a new versioned `keyId` (auto-generated or passphrase-derived) while keeping older keys readable for existing encrypted jobs and checkpoints.
+- `rotateKey(options?)` — Rotate to a new versioned `keyId` (auto-generated or passphrase-derived) while keeping older keys readable for existing encrypted jobs and checkpoints. Rejects a `newKeyId` that already names a different key.
 - `subscribe(listener)` — Subscribe to `TabCronEvent` (`leader:acquired`, `leader:lost`, `scheduler:woke`, `job:started`, `job:completed`, `job:failed`, `job:dead_letter`, `job:recovered`, `job:updated`, `job:removed`, `crypto:key_rotated`, `storage:quota_recovered`).
 - `TabCronClient.requestPersistentStorage()` / `TabCronClient.getStorageEstimate()` — Safe wrappers around `navigator.storage.persist()` and `navigator.storage.estimate()`.
 
@@ -296,7 +299,9 @@ npm run examples:dev
 ## Security Model
 
 - **Authenticated encryption with key versioning:** `TabCronCrypto` uses **AES-256-GCM** with a fresh 12-byte random IV (`crypto.getRandomValues`) on every write and stamps `keyId` onto each `EncryptedBlob`. Ciphertext tampering or wrong-key decryption fails authentication immediately.
-- **Zero-downtime key rotation:** Calling `client.rotateKey()` switches all new writes to a fresh `keyId` while decryption resolves historical keys by `blob.keyId ?? 'default'`.
+- **Key rotation without stopping jobs:** `client.rotateKey()` moves new writes to a fresh `keyId`, and older data stays readable through its own `keyId`. After a passphrase rotation, a tab that has not unlocked the new passphrase keeps writing with the previous one. To retire a leaked passphrase, unlock the new one in every tab or reload them.
+- **Memory-only keys stay in memory:** while a passphrase or caller-supplied key is active, `rotateKey()` without a passphrase is refused unless you pass `allowDeviceKey: true`, because it would store the new key on the device.
+- **What is not encrypted:** job names, schedules, and error messages in run history are stored as plain text. Keep sensitive values out of thrown errors.
 - **Native binary storage:** Encrypted payloads and checkpoints are stored directly in IndexedDB as `{ alg: 'AES-GCM', keyId, iv: Uint8Array, ciphertext: ArrayBuffer }` via structured clone—avoiding Base64 size inflation and `String.fromCharCode` stack limits on large agent checkpoints.
 - **Key management options:**
   - *In-worker passphrase / SSO-derived key (recommended for high-sensitivity data):* Call `await client.unlockWithPassphrase(ssoSecret, { keyId: 'sso-2026-q4' })`. The non-extractable `CryptoKey` is derived via PBKDF2-SHA256 (600,000 iterations per OWASP guidance) strictly inside Web Worker memory and verified against an AES-GCM verifier stored in `meta`; wrong passphrases reject immediately, due encrypted jobs defer cleanly until unlock, and reloads never fall back to on-disk IndexedDB keys.
@@ -306,7 +311,7 @@ npm run examples:dev
 
 ## Browser Support & Enterprise Deployment
 
-Verified continuously in CI with real multi-tab Playwright E2E tests across **Chromium**, **Firefox**, and **WebKit**:
+CI runs multi-tab Playwright E2E tests in current **Chromium**, **Firefox**, and **WebKit**. The minimum versions below come from published browser support tables and are not tested individually:
 
 | Browser | Minimum Version (Module Workers) | Web Locks | Module Workers | IndexedDB | Web Crypto | E2E Verified |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -361,6 +366,9 @@ npm run examples:dev
 # Typecheck & build ESM/CJS/DTS bundles
 npm run typecheck
 npm run build
+
+# Check documented claims and run the README samples against the packed library
+npm run check:docs
 ```
 
 ---
@@ -370,7 +378,8 @@ npm run build
 - [docs/use-cases/README.md](./docs/use-cases/README.md) — Detailed Agentic AI use-case architecture guides (`01`–`03`)
 - [AGENTS.md](./AGENTS.md) — Mandatory red-green-refactor TDD workflow and documentation rules
 - [docs/BUILD.md](./docs/BUILD.md) — Build, test, demo, examples studio, and release guide
-- [docs/adr/README.md](./docs/adr/README.md) — Architecture Decision Records (`0001`–`0009`)
+- [docs/adr/README.md](./docs/adr/README.md) — Architecture Decision Records (`0001`–`0012`)
+- [docs/CLAIMS.md](./docs/CLAIMS.md) — Every documented claim and the test that proves it
 - [CHANGELOG.md](./CHANGELOG.md) — Keep a Changelog release history
 
 ## License

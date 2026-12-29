@@ -2,9 +2,11 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { SchedulerEngine, type SchedulerEngineOptions } from '../src/core/scheduler';
 import { openDB } from 'idb';
+import { TabCronClient } from '../src/client';
+import { TabCronCrypto } from '../src/core/crypto';
 import { TabCronStorage, defaultDbNameForNamespace } from '../src/storage/db';
 import { FakeLockManager } from './helpers/fake-locks';
-import type { JobInput } from '../src/types';
+import type { JobInput, TabCronEvent } from '../src/types';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const IT = { iterations: 1_000 };
@@ -28,6 +30,8 @@ describe('Code review round 2 (v2.0.0)', () => {
     id, name: id, handler: id, schedule: { type: 'interval', ms: 1_000 }, ...over,
   });
   const tick = async (e: SchedulerEngine) => { await e.tick(); await e.waitForIdle(); };
+  const keyIdOf = async (id: string) =>
+    ((await storage.getJob(id))!.payload as { keyId?: string }).keyId;
 
   beforeEach(() => {
     storage = new TabCronStorage(`r2_${Math.random().toString(36).slice(2)}`);
@@ -359,5 +363,123 @@ describe('Code review round 2 (v2.0.0)', () => {
     await make({ namespace: 'app-b' }).addJob(job('sync'));
     await expect(storage.getJob('sync')).rejects.toThrow(/more than one namespace/i);
     await expect(storage.deleteJob('sync')).rejects.toThrow(/more than one namespace/i);
+  });
+
+  it('G13 rotateKey() without a passphrase never moves a passphrase vault to a key on disk', async () => {
+    const e = make();
+    await e.unlockWithPassphrase('pw', IT);
+    const r = await e.rotateKey({ newKeyId: 'k2' }).catch(() => null);
+    expect({ r, onDisk: Boolean(await storage.getKey('tabcron:key:r2:k2')) }).toEqual({ r: null, onDisk: false });
+  });
+
+  it('G14 setEncryptionKey() is used for new writes even when a stored key exists', async () => {
+    const e = make();
+    await e.addJob(job('a', { encryptPayload: true, payload: 1 })); // creates the on-disk default key
+    e.setEncryptionKey(await TabCronCrypto.generateKey(), 'mine');
+    await e.addJob(job('b', { encryptPayload: true, payload: 2 }));
+    expect(await keyIdOf('b')).toBe('mine');
+  });
+
+  it('G15 unlocking an old key with makeActive:false leaves the active key usable', async () => {
+    const a = make();
+    await a.addJob(job('a', { encryptPayload: true, payload: 1 }));
+    const b = make();
+    await b.unlockWithPassphrase('archive', { keyId: 'old', makeActive: false, ...IT });
+    await expect(b.addJob(job('b', { encryptPayload: true, payload: 2 }))).resolves.toBeDefined();
+  });
+
+  it('G16 rotateKey() refuses to overwrite an existing key id', async () => {
+    const a = make();
+    await a.addJob(job('x', { encryptPayload: true, payload: { v: 1 } }));
+    await a.rotateKey({ newKeyId: 'default' }).catch(() => {});
+    const b = make();
+    let got: unknown;
+    b.registerHandler('x', (ctx) => { got = ctx.payload; });
+    await b.triggerJob('x');
+    expect(got).toEqual({ v: 1 });
+  });
+
+  it('G20 an event is delivered once even if the broadcast copy arrives first', async () => {
+    const ls = new Set<(e: MessageEvent) => void>();
+    const client = new TabCronClient({
+      namespace: 'dup',
+      rpcTimeoutMs: 20,
+      worker: {
+        postMessage: () => {},
+        addEventListener: (_: 'message', l: (e: MessageEvent) => void) => { ls.add(l); },
+        removeEventListener: (_: 'message', l: (e: MessageEvent) => void) => { ls.delete(l); },
+      },
+    });
+    const seen: TabCronEvent[] = [];
+    client.subscribe((e) => seen.push(e));
+    const ev: TabCronEvent = { type: 'job:recovered', jobId: 'x', timestamp: 1 };
+    const bc = new BroadcastChannel('tabcron:events:dup');
+    bc.postMessage(ev);
+    await sleep(30);
+    for (const l of ls) l({ data: { kind: 'event', event: ev } } as MessageEvent);
+    bc.close();
+    await client.dispose();
+    expect(seen.length).toBe(1);
+  });
+
+  // --- Keys and events: edge cases ---
+
+  it('rotates a passphrase vault to a device key only when asked to explicitly', async () => {
+    const e = make();
+    await e.unlockWithPassphrase('pw', IT);
+    await e.rotateKey({ newKeyId: 'device', allowDeviceKey: true });
+    await e.addJob(job('x', { encryptPayload: true, payload: 1 }));
+    expect(await keyIdOf('x')).toBe('device');
+  });
+
+  it('does not move a caller-supplied key to disk on rotateKey()', async () => {
+    const e = make({ cryptoKey: await TabCronCrypto.generateKey() });
+    await expect(e.rotateKey({ newKeyId: 'k2' })).rejects.toThrow(/passphrase/i);
+    expect(await storage.getKey('tabcron:key:r2:k2')).toBeUndefined();
+  });
+
+  it('keeps using a caller-supplied key after another tab rotates the stored one', async () => {
+    const a = make();
+    a.setEncryptionKey(await TabCronCrypto.generateKey(), 'mine');
+    const b = make();
+    await b.rotateKey({ newKeyId: 'peer' });
+    await sleep(30);
+    await a.addJob(job('x', { encryptPayload: true, payload: 1 }));
+    expect(await keyIdOf('x')).toBe('mine');
+  });
+
+  it('uses the newest passphrase key a tab holds, even if it missed the rotation event', async () => {
+    const a = make();
+    await a.unlockWithPassphrase('pw', IT);
+    await make().rotateKey({ newKeyId: 'q1', passphrase: 'next', ...IT });
+    await sleep(30);
+    await a.unlockWithPassphrase('next', { keyId: 'q1', makeActive: false, ...IT });
+    await a.addJob(job('x', { encryptPayload: true, payload: 1 }));
+    expect(await keyIdOf('x')).toBe('q1');
+  });
+
+  it('refuses to reuse a device key id for a passphrase key', async () => {
+    const e = make();
+    await e.addJob(job('x', { encryptPayload: true, payload: 1 }));
+    await expect(e.unlockWithPassphrase('pw', { keyId: 'default', ...IT })).rejects.toThrow(/already/i);
+  });
+
+  it('allows the same passphrase rotation to run again on the next page load', async () => {
+    const opts = { newKeyId: 'q1', passphrase: 'next', ...IT };
+    await make().rotateKey(opts);
+    await expect(make().rotateKey(opts)).resolves.toEqual({ keyId: 'q1' });
+  });
+
+  it('delivers separate events that look identical', async () => {
+    const e = make({ namespace: 'twice' });
+    const client = new TabCronClient({ namespace: 'twice', storage, lockManager: locks, now: () => t });
+    const seen: TabCronEvent[] = [];
+    client.subscribe((ev) => seen.push(ev));
+    await client.addJob(job('x'));
+    await client.addJob(job('x')); // same millisecond, same status
+    await e.addJob(job('x')); // and once more from another tab
+    await sleep(40);
+    await client.dispose();
+    expect(seen.length).toBe(3);
   });
 });
