@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { auditSoak, type SoakData, type SoakRun } from '../examples/soak/audit';
+import { readLiveSettings } from '../examples/soak/panel';
 import { SoakLog } from '../examples/soak/log';
 import {
   parseRepos,
@@ -100,6 +101,22 @@ describe('Live demo: health check', () => {
     const d = data({ runs: [run(0)] });
     d.config.stoppedAt = T0 + 5 * MIN;
     expect(auditSoak(d, at)).toMatchObject({ healthy: true, expected: 1 });
+  });
+});
+
+describe('Live demo: settings', () => {
+  const every = (value: string) => readLiveSettings(new URLSearchParams(value && `liveEvery=${value}`));
+
+  it('checks GitHub every 10 minutes unless a test asks for a shorter time', () => {
+    for (const value of ['', '0', '-4', '60', '119', '1.5', 'x']) {
+      expect(every(value).everyMs, value).toBe(600_000);
+    }
+    expect(every('4').everyMs).toBe(4_000);
+    expect(every('120').everyMs).toBe(120_000);
+  });
+
+  it('allows for the longest wait between retries', () => {
+    for (const value of ['', '120']) expect(every(value).graceMs).toBeGreaterThan(60_000 * 1.2);
   });
 });
 

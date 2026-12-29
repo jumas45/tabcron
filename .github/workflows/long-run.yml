@@ -1,0 +1,62 @@
+name: Long Run
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long to run, in minutes (60 to 330)
+        type: number
+        default: 300
+  pull_request:
+    paths:
+      - soak/**
+      - examples/soak/**
+      - playwright.soak.config.ts
+      - .github/workflows/long-run.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: long-run-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  long-run:
+    name: ${{ matrix.browser }}, every ${{ matrix.every }} seconds
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The demo's real settings.
+          - { browser: chromium, every: 600, repos: 'nodejs/node, microsoft/vscode, facebook/react, vitejs/vite, denoland/deno' }
+          # More rounds in the same time.
+          - { browser: chromium, every: 120, repos: 'nodejs/node, microsoft/vscode' }
+          - { browser: firefox, every: 120, repos: 'nodejs/node, microsoft/vscode' }
+          - { browser: webkit, every: 120, repos: 'nodejs/node, microsoft/vscode' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - name: Run the live demo and disturb it
+        env:
+          SOAK_MINUTES: ${{ inputs.minutes || 300 }}
+          SOAK_BROWSER: ${{ matrix.browser }}
+          SOAK_EVERY: ${{ matrix.every }}
+          SOAK_REPOS: ${{ matrix.repos }}
+          SOAK_SEED: ${{ github.run_number }}
+          # Reads public issues only. It avoids the low limit for requests without a login.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npx playwright test -c playwright.soak.config.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: long-run-${{ matrix.browser }}-${{ matrix.every }}
+          path: soak-results/
+          retention-days: 30
