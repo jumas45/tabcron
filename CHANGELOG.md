@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Manual runs of paused or failed jobs never put them back on schedule (`J11`, `J14`, `J17`).
 - `TabCronStorage` queries for `default` find records stored without a namespace (`J13`).
 - A `skip` job interrupted by `stop()` finishes that occurrence later (`J18`).
+- The job lock is held until a stopped or timed-out run has saved its state, as a second safeguard against another tab acting on a half-finished run (`J28`).
+- A handler that failed just before `stop()` is still recorded as failed (`tests/review-gemini-2.test.ts`, R5).
+- A generated device key never reuses the ID of a passphrase or supplied key (`J26`), and the key mode and active key are always read together (`J27`).
+- A disposed engine refuses manual runs (`J25`), and `dispose()` also waits for scans in progress (`J24`).
 - `dispose()` waits for interrupted runs to save their state (`J21`) and never lets another tab overlap a handler that is still running (`J19`).
 - A locked encryption key now defers a job before its handler starts, so a locked vault no longer re-runs side effects on every tick (`G01`).
 - After another tab rotates the passphrase, the leader keeps writing with the passphrase key it already holds until the new one is unlocked there (`G02`).

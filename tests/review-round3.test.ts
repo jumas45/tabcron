@@ -404,4 +404,76 @@ describe('Independent review (v2.0.0)', () => {
     expect(await storage.getKey('k')).toBeUndefined();
     expect(await storage.getMeta('ok')).toBeUndefined();
   });
+
+  // --- Same kinds of bug as the second Gemini review (tests/review-gemini-2.test.ts) ---
+
+  it('J24 dispose() waits for a scan that is still running', async () => {
+    const e = make();
+    await e.addJob(job('x'));
+    t += 1_000;
+    let scanning = false;
+    const real = storage.getDueJobs.bind(storage);
+    storage.getDueJobs = async (...args) => {
+      scanning = true;
+      await sleep(40);
+      try { return await real(...args); } finally { scanning = false; }
+    };
+    void e.tick();
+    await sleep(5);
+    expect(scanning).toBe(true);
+    await e.dispose();
+    expect(scanning).toBe(false);
+  });
+
+  it('J25 a disposed engine refuses manual runs', async () => {
+    const e = make();
+    e.registerHandler('x', () => {});
+    await e.addJob(job('x'));
+    await e.dispose();
+    await expect(e.triggerJob('x')).rejects.toThrow(/disposed/i);
+  });
+
+  it('J26 a supplied key that shares an id with the device key is not used in its place', async () => {
+    const a = make();
+    await a.addJob(job('a', { encryptPayload: true, payload: 1 })); // stores the device key as "default"
+    const b = make();
+    b.setEncryptionKey(await TabCronCrypto.generateKey(), 'default', false);
+    await b.addJob(job('b', { encryptPayload: true, payload: { v: 2 } }));
+    const c = make(); // holds only what is on disk
+    let got: unknown;
+    c.registerHandler('b', (ctx) => { got = ctx.payload; });
+    await c.triggerJob('b');
+    expect(got).toEqual({ v: 2 });
+  });
+
+  it('J27 reading several meta values never mixes two versions', async () => {
+    await storage.putKeyState({ meta: { mode: 0, active: 0 } });
+    let writing = true;
+    const writer = (async () => { for (let i = 1; i <= 60; i++) await storage.putKeyState({ meta: { mode: i, active: i } }); writing = false; })();
+    while (writing) {
+      const [mode, active] = await storage.getMetas(['mode', 'active']);
+      expect(mode).toBe(active);
+    }
+    await writer;
+  });
+
+  it('J28 another tab never sees a clean stop as a crash', async () => {
+    const other = new TabCronStorage(storage.name); // the other tab has its own connection
+    const a = make();
+    const b = make({ storage: other });
+    a.registerHandler('x', (ctx) => new Promise<void>((resolve) => {
+      ctx.signal.addEventListener('abort', () => resolve());
+    }));
+    await a.addJob(job('x', { schedule: { type: 'interval', ms: 3_600_000 } }));
+    t += 3_600_000;
+    void a.tick();
+    await sleep(15);
+    const real = storage.getJob.bind(storage);
+    storage.getJob = async (...args) => { await sleep(30); return real(...args); }; // slow disk in the stopping tab
+    void a.stop();
+    for (let n = 0; n < 10; n++) { await b.recoverOrphanedJobs(); await sleep(5); }
+    await a.waitForIdle();
+    expect(await b.getJob('x')).toMatchObject({ status: 'active', crashCount: 0 });
+    await other.close();
+  });
 });

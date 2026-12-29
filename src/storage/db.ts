@@ -396,6 +396,14 @@ export class TabCronStorage {
     return (await db.get('meta', key)) as T | undefined;
   }
 
+  /** Reads several meta values in one transaction, so they always belong together. */
+  public async getMetas(keys: string[]): Promise<unknown[]> {
+    const db = await this.getDb();
+    const tx = db.transaction('meta', 'readonly');
+    const [values] = await Promise.all([Promise.all(keys.map((key) => tx.store.get(key))), tx.done]);
+    return values;
+  }
+
   public async deleteMeta(key: string): Promise<void> {
     const db = await this.getDb();
     await db.delete('meta', key);

@@ -63,6 +63,10 @@ Every behavior, security, performance, or compatibility claim in the docs needs 
 | Manual runs never reschedule a paused or failed job | CHANGELOG (`J11`, `J14`, `J17`) | `tests/review-round3.test.ts` J11, J14, J17 |
 | Records without a namespace belong to `default` | CHANGELOG (`J13`) | `tests/review-round3.test.ts` J13 |
 | `dispose()` saves state and cannot cause overlap | CHANGELOG (`J19`, `J21`) | `tests/review-round3.test.ts` J19, J21, J22 |
+| The job lock is held until the run's state is saved, and another tab never sees a clean stop as a crash | CHANGELOG (`J28`) | `tests/review-gemini-2.test.ts` "R1a", "R1b"; `tests/review-round3.test.ts` J28 |
+| A failure just before `stop()` still counts | CHANGELOG | `tests/review-gemini-2.test.ts` "R5" |
+| Device keys never share an ID with another key, and key state is read as one | CHANGELOG (`J26`, `J27`) | `tests/review-gemini-2.test.ts` "R3a", "R3b", "R3c", "R4"; `tests/review-round3.test.ts` J26, J27 |
+| `dispose()` leaves nothing running | CHANGELOG (`J24`, `J25`) | `tests/review-gemini-2.test.ts` "R2"; `tests/review-round3.test.ts` J24, J25 |
 | No known vulnerabilities in dependencies | README badge | `.github/workflows/ci.yml` "npm audit" |
 
 Minimum browser versions in the README come from published support tables. No test covers them.

@@ -70,7 +70,14 @@ declare const telemetry: Record<'warn' | 'error' | 'gauge' | 'increment', (name:
     writeFileSync(join(app, `${page}.html`), `<!doctype html><script type="module" src="/${page}.ts"></script>`);
   }
 
-  server = await createServer({ root: app, configFile: false, logLevel: 'error', server: { port: 0, host: '127.0.0.1' } });
+  server = await createServer({
+    root: app,
+    configFile: false,
+    logLevel: 'error',
+    server: { port: 0, host: '127.0.0.1' },
+    // Bundle these up front. Vite would otherwise find them mid-load and reload the page.
+    optimizeDeps: { include: ['tabcron', 'tabcron/worker'] },
+  });
   await server.listen();
   const { port } = server.httpServer.address();
   const systemChrome = '/usr/bin/google-chrome';
