@@ -78,7 +78,9 @@ declare const telemetry: Record<'warn' | 'error' | 'gauge' | 'increment', (name:
   const expectations = {
     main: async (page) =>
       page.waitForEvent('console', {
-        predicate: (m) => m.text().includes('[TabCron]') && m.text().includes('job:updated'),
+        // Read the logged object: engines disagree on how to print one as text.
+        predicate: async (m) =>
+          m.text().startsWith('[TabCron]') && (await m.args()[1]?.jsonValue())?.type === 'job:updated',
         timeout: 15_000,
       }),
     direct: async (page) =>
@@ -91,12 +93,14 @@ declare const telemetry: Record<'warn' | 'error' | 'gauge' | 'increment', (name:
     for (const [name, expected] of Object.entries(expectations)) {
       const page = await browser.newPage();
       const errors = [];
+      const log = [];
+      page.on('console', (m) => log.push(m.text()));
       page.on('pageerror', (err) => errors.push(err.message));
       page.on('console', (m) => m.type() === 'error' && !m.text().includes('favicon') && errors.push(m.text()));
       try {
         await Promise.all([expected(page), page.goto(`http://127.0.0.1:${port}/${name}.html`)]);
       } catch (err) {
-        throw new Error(`Quick Start "${name}" did not work: ${[err.message, ...errors].join('\n')}`);
+        throw new Error(`Quick Start "${name}" did not work in ${engine.name()}: ${[err.message, ...errors, 'Console:', ...log].join('\n')}`);
       }
       // A missing favicon is the only request these pages may fail.
       const real = errors.filter((e) => !e.includes('404'));
