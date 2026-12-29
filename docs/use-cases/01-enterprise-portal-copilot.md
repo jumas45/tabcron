@@ -65,7 +65,8 @@ const client = new TabCronClient({
   worker: new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' }),
 });
 
-await TabCronClient.requestPersistentStorage();
+// Not awaited: Firefox asks the user first, and start() should not wait for the answer.
+void TabCronClient.requestPersistentStorage();
 await client.unlockWithPassphrase(sessionDerivedSecret, { keyId: 'sso-session' });
 await client.start();
 
