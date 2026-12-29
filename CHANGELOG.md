@@ -34,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Calling `stop()` right after `start()` no longer leaks the leader lock, which blocked every tab until the first one closed (`J01`). An engine stopped during promotion no longer acts as leader (`J02`), and `LeaderElection` can restart straight away (`J03`).
 - A stopped engine no longer fails, times out, or dead-letters a run (`J04`), or changes a job's schedule (`J06`).
 - The first scan after `stop()` and `start()` is no longer skipped (`J16`).
-- All key changes in a namespace share one lock and one transaction, so tabs cannot undo or half-apply each other's changes (`J07`, `J08`, `J09`).
+- All key changes in a namespace share one lock and one transaction, so tabs cannot undo or half-apply each other's changes (`J07`, `J08`, `J09`, `J23`).
 - A passphrase key can no longer replace a key the app supplied (`J15`), and a locked checkpoint always defers the job (`J12`).
 - Running out of space only prunes the history of the namespace that hit the limit (`J10`).
 - Manual runs of paused or failed jobs never put them back on schedule (`J11`, `J14`, `J17`).

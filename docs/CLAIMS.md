@@ -57,7 +57,7 @@ Every behavior, security, performance, or compatibility claim in the docs needs 
 | Stopping during start-up never leaks leadership | CHANGELOG (`J01`, `J02`, `J03`) | `tests/review-round3.test.ts` J01, J02, J03; `e2e/multi-tab-failover.spec.ts` "releases the leader lock when stopped in the same turn" |
 | A stopped engine leaves jobs alone, and the next start scans at once | CHANGELOG (`J04`, `J06`, `J16`) | `tests/review-round3.test.ts` J04, J06, J16 |
 | Interrupted runs repeat, finished ones do not | CHANGELOG (`J05`, `J18`), README Writing Handlers | `tests/review-round3.test.ts` J05, J18, J20 |
-| Key changes are atomic and serialized across tabs | CHANGELOG (`J07`, `J08`, `J09`) | `tests/review-round3.test.ts` J07, J08, J09 |
+| Key changes are atomic and serialized across tabs | CHANGELOG (`J07`, `J08`, `J09`, `J23`) | `tests/review-round3.test.ts` J07, J08, J09, J23; `tests/review-gemini.test.ts` "F-G07", "F-G08", "F-G09" |
 | Supplied keys are never replaced, and locked checkpoints defer the job | CHANGELOG (`J12`, `J15`) | `tests/review-round3.test.ts` J12, J15 |
 | Quota recovery stays inside its namespace | CHANGELOG (`J10`) | `tests/review-round3.test.ts` J10 |
 | Manual runs never reschedule a paused or failed job | CHANGELOG (`J11`, `J14`, `J17`) | `tests/review-round3.test.ts` J11, J14, J17 |

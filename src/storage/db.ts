@@ -362,14 +362,26 @@ export class TabCronStorage {
   }): Promise<void> {
     const db = await this.getDb();
     const tx = db.transaction(['keys', 'meta'], 'readwrite');
-    const writes: Promise<unknown>[] = [];
-    if (state.key) {
-      writes.push(tx.objectStore('keys').put(state.key.value, state.key.id));
+    const pending: Promise<unknown>[] = [tx.done];
+    try {
+      if (state.key) {
+        pending.push(tx.objectStore('keys').put(state.key.value, state.key.id));
+      }
+      for (const [name, value] of Object.entries(state.meta)) {
+        pending.push(tx.objectStore('meta').put(value, name));
+      }
+    } catch (err) {
+      // put() throws at once for a value it cannot store. Without an abort, the writes already
+      // made would still be committed.
+      void Promise.allSettled(pending);
+      try {
+        tx.abort();
+      } catch {
+        // Already aborted.
+      }
+      throw err;
     }
-    for (const [name, value] of Object.entries(state.meta)) {
-      writes.push(tx.objectStore('meta').put(value, name));
-    }
-    await Promise.all([...writes, tx.done]);
+    await Promise.all(pending);
   }
 
   // --- Metadata (PBKDF2 salts, active key IDs, etc.) ---

@@ -394,4 +394,14 @@ describe('Independent review (v2.0.0)', () => {
     await sleep(20);
     expect(disposed).toBe(true);
   });
+
+  it('J23 a key change that fails on a later write saves nothing', async () => {
+    const value = await TabCronCrypto.generateKey();
+    await expect(
+      storage.putKeyState({ key: { id: 'k', value }, meta: { ok: 1, broken: () => {} } }) // functions cannot be stored
+    ).rejects.toThrow();
+    await sleep(20);
+    expect(await storage.getKey('k')).toBeUndefined();
+    expect(await storage.getMeta('ok')).toBeUndefined();
+  });
 });
