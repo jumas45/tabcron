@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A key set with `setEncryptionKey()` is used for new writes even when a stored key exists (`G14`).
 - Unlocking an older key with `makeActive: false` no longer blocks new encrypted writes (`G15`).
 - `rotateKey()` refuses a key ID that already exists instead of destroying the old key (`G16`).
+- The README Quick Start no longer waits for Firefox's storage permission prompt before starting the scheduler.
 - `subscribe()` delivers each event once, whichever copy arrives first (`G20`).
 
 ### Changed

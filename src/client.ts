@@ -120,6 +120,8 @@ export class TabCronClient {
 
   /**
    * Opt-in helper calling `navigator.storage.persist()` to reduce browser IndexedDB eviction risk.
+   * Firefox prompts the user, and the promise stays pending until they answer, so do not make
+   * `start()` wait for it.
    */
   public static async requestPersistentStorage(
     ...args: [storageManager?: StoragePersistLike]

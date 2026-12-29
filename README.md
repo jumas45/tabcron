@@ -127,8 +127,9 @@ const client = new TabCronClient({
   worker,
 });
 
-// Optional: reduce browser storage eviction risk
-await TabCronClient.requestPersistentStorage();
+// Optional: reduce browser storage eviction risk. Do not await this before start():
+// Firefox asks the user first, and the promise stays pending until they answer.
+void TabCronClient.requestPersistentStorage();
 
 // Subscribe to live job & leadership lifecycle events
 const unsubscribe = client.subscribe((event) => {
