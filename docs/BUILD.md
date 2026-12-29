@@ -61,7 +61,7 @@ Install browser engines once (if not already present):
 npx playwright install chromium firefox webkit
 ```
 
-Run the 30-test cross-browser suite (10 specs × Chromium, Firefox, and WebKit) covering Web Locks leader election, leader crash failover, checkpoint resumption, AES-256-GCM at-rest verification, live key rotation, `BroadcastChannel` event mirroring, DOM control stability under rapid ticks, and all three live Agentic AI Examples Studio flows:
+Run the cross-browser suite (each spec in Chromium, Firefox, and WebKit) covering the v1 database upgrade, Web Locks leader election, leader crash failover, checkpoint resumption, AES-256-GCM at-rest verification, live key rotation, `BroadcastChannel` event mirroring, DOM control stability under rapid ticks, and all three live Agentic AI Examples Studio flows:
 
 ```bash
 npm run test:e2e
@@ -89,9 +89,17 @@ Builds ESM (`.js`), CommonJS (`.cjs`), source maps, and TypeScript declarations 
 npm run build
 ```
 
+## Check Documentation
+
+Checks that every row in `docs/CLAIMS.md` names proof that exists, type-checks every README sample against the packed library, and runs the Quick Start samples in Chromium. It builds the library itself.
+
+```bash
+npm run check:docs
+```
+
 ## Release Checklist
 
-1. Ensure `npm audit` (0 vulnerabilities), `npm test`, `npm run test:e2e` (Chromium + Firefox + WebKit), `npm run typecheck`, `npm run build`, `npm run demo:build`, and `npm run examples:build` all pass cleanly.
+1. Ensure `npm audit` (0 vulnerabilities), `npm test`, `npm run test:e2e` (Chromium + Firefox + WebKit), `npm run typecheck`, `npm run build`, `npm run check:docs`, `npm run demo:build`, and `npm run examples:build` all pass cleanly.
 2. Verify all significant decisions have Accepted ADRs in `docs/adr/` and are listed in `docs/adr/README.md`.
 3. Move entries under `## [Unreleased]` in `CHANGELOG.md` into a new versioned heading with release date.
 4. Bump `version` in `package.json`, tag the release, and publish with `npm publish`.

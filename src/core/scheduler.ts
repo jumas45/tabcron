@@ -202,6 +202,8 @@ export class SchedulerEngine {
   private readonly keyring = new Map<string, CryptoKey>();
 
   private activeKeyId: string | null = null;
+  /** Set while the app supplies its own key. That choice outranks anything in storage. */
+  private suppliedKeyId: string | null = null;
   private providedCryptoKey?: CryptoKey;
   private channel: BroadcastChannel | null = null;
   private disposed = false;
@@ -231,6 +233,7 @@ export class SchedulerEngine {
       this.keyring.set('default', options.cryptoKey);
       this.memoryOnlyKeyIds.add('default');
       this.activeKeyId = 'default';
+      this.suppliedKeyId = 'default';
     }
     this.now = options.now ?? (() => Date.now());
     this.random = options.random ?? (() => Math.random());
@@ -427,6 +430,7 @@ export class SchedulerEngine {
     }
     if (makeActive) {
       this.activeKeyId = keyId;
+      this.suppliedKeyId = keyId;
     }
   }
 
@@ -486,8 +490,8 @@ export class SchedulerEngine {
           }
 
           if (verified) {
-            await this.storage.putMeta(this.keyModeMetaName(), 'passphrase');
             if (options.makeActive !== false) {
+              await this.storage.putMeta(this.keyModeMetaName(), 'passphrase');
               await this.storage.putMeta(this.activeKeyMetaName(), keyId);
             }
             return candidateKey;
@@ -497,6 +501,11 @@ export class SchedulerEngine {
         // First-time initialization (or upgrade from a v1 salt-only record)
         const legacySalt = await this.storage.getMeta<Uint8Array>(legacySaltKey);
         const isLegacy = legacySalt instanceof Uint8Array && legacySalt.byteLength > 0;
+        if (!isLegacy && (await this.storage.getKey(this.storageKeyName(keyId)))) {
+          throw new Error(
+            `TabCron: Key id "${keyId}" already names a key stored on this device. Choose another keyId.`
+          );
+        }
         const salt = isLegacy ? legacySalt : TabCronCrypto.generateSalt();
         const iterations =
           options.iterations ?? (isLegacy ? V1_PBKDF2_ITERATIONS : DEFAULT_PBKDF2_ITERATIONS);
@@ -518,8 +527,8 @@ export class SchedulerEngine {
           verifier,
           ...(isLegacy && evidence === 'none' ? { provisional: true } : {}),
         } satisfies PassphraseMetaRecord);
-        await this.storage.putMeta(this.keyModeMetaName(), 'passphrase');
         if (options.makeActive !== false) {
+          await this.storage.putMeta(this.keyModeMetaName(), 'passphrase');
           await this.storage.putMeta(this.activeKeyMetaName(), keyId);
         }
         return key;
@@ -531,6 +540,7 @@ export class SchedulerEngine {
     this.memoryOnlyKeyIds.add(keyId);
     if (options.makeActive !== false) {
       this.activeKeyId = keyId;
+      this.suppliedKeyId = null;
     }
 
     return { keyId };
@@ -561,6 +571,9 @@ export class SchedulerEngine {
   /**
    * Rotates the active encryption key while keeping previous keys accessible for decrypting
    * existing jobs and checkpoints, and notifies peer tabs over BroadcastChannel.
+   *
+   * Without a passphrase the new key is stored on this device, so that is refused while a
+   * memory-only key is active unless `allowDeviceKey` is set.
    */
   public async rotateKey(options: RotateKeyOptions = {}): Promise<{ keyId: string }> {
     await this.prepareStorage();
@@ -578,12 +591,27 @@ export class SchedulerEngine {
       await LeaderElection.withExclusiveLock(
         `tabcron:keyinit:${this.namespace}`,
         async () => {
+          const keyMode = await this.storage.getMeta<string>(this.keyModeMetaName());
+          if ((keyMode === 'passphrase' || this.suppliedKeyId) && !options.allowDeviceKey) {
+            throw new Error(
+              'TabCron: rotateKey() without a passphrase would store the new key on this device. Pass a passphrase, or set allowDeviceKey to accept that.'
+            );
+          }
+          // Overwriting a key would make everything encrypted with it unreadable.
+          if (
+            this.keyring.has(newKeyId) ||
+            (await this.storage.getKey(this.storageKeyName(newKeyId))) ||
+            (await this.storage.getMeta(this.passphraseMetaName(newKeyId)))
+          ) {
+            throw new Error(`TabCron: Key id "${newKeyId}" already exists. Choose a new one.`);
+          }
           const generated = await TabCronCrypto.generateKey();
           await this.storage.putKey(this.storageKeyName(newKeyId), generated);
           await this.storage.putMeta(this.keyModeMetaName(), 'idb');
           await this.storage.putMeta(this.activeKeyMetaName(), newKeyId);
           this.keyring.set(newKeyId, generated);
           this.activeKeyId = newKeyId;
+          this.suppliedKeyId = null;
         },
         this.hasLockManagerOverride ? this.lockManager : undefined
       );
@@ -1497,6 +1525,11 @@ export class SchedulerEngine {
   }
 
   private async getActiveEncryptionKey(): Promise<{ keyId: string; key: CryptoKey }> {
+    const supplied = this.suppliedKeyId ? this.keyring.get(this.suppliedKeyId) : undefined;
+    if (this.suppliedKeyId && supplied) {
+      return { keyId: this.suppliedKeyId, key: supplied };
+    }
+
     const [keyMode, storedActiveId] = await Promise.all([
       this.storage.getMeta<string>(this.keyModeMetaName()),
       this.storage.getMeta<string>(this.activeKeyMetaName()),
@@ -1571,7 +1604,7 @@ export class SchedulerEngine {
    * keeps writing with the passphrase key it already holds until the new one is unlocked here.
    */
   private getMemoryOnlyKey(storedActiveId?: string): { keyId: string; key: CryptoKey } {
-    for (const keyId of [this.activeKeyId, storedActiveId]) {
+    for (const keyId of [storedActiveId, this.activeKeyId]) {
       const key = keyId ? this.keyring.get(keyId) : undefined;
       if (keyId && key && this.memoryOnlyKeyIds.has(keyId)) {
         this.activeKeyId = keyId;

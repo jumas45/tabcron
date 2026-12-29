@@ -22,6 +22,11 @@ export interface UnlockPassphraseOptions {
 }
 
 export interface RotateKeyOptions {
+  /**
+   * Allows leaving a passphrase or caller-supplied key for a generated key stored in IndexedDB.
+   * Defaults to false. Has no effect when `passphrase` is provided.
+   */
+  allowDeviceKey?: boolean;
   /** Custom key identifier for the newly rotated key. Defaults to an auto-generated ID. */
   newKeyId?: string;
   /** Optional passphrase/SSO secret to derive the rotated key in memory instead of persisting in IndexedDB. */
