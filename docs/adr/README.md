@@ -19,3 +19,4 @@ To add a new ADR, copy [`0000-template.md`](./0000-template.md) to the next numb
 | [0011](./0011-idb-v5-namespace-keys.md) | IndexedDB v5 Namespace Keys | Accepted | 2026-12-29 |
 | [0012](./0012-key-precedence-and-verified-documentation.md) | Key Precedence and Verified Documentation | Accepted | 2026-12-29 |
 | [0013](./0013-retry-occurrences-and-collision-free-names.md) | Retry Occurrences and Collision-Free Names | Accepted | 2026-12-29 |
+| [0014](./0014-interrupted-runs-and-serialized-key-changes.md) | Interrupted Runs and Serialized Key Changes | Accepted | 2026-12-29 |

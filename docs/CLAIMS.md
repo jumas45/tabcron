@@ -54,6 +54,15 @@ Every behavior, security, performance, or compatibility claim in the docs needs 
 | Triggering a failed job runs it once | CHANGELOG (`F21`) | `tests/review-findings.test.ts` F21 |
 | A storage error at promotion does not stop scheduling | CHANGELOG (`F24`) | `tests/review-findings.test.ts` F24 |
 | Very long timeouts work, and long triggers do not hit the RPC timeout | CHANGELOG (`F25`, `F26`) | `tests/review-findings.test.ts` F25, F26 |
+| Stopping during start-up never leaks leadership | CHANGELOG (`J01`, `J02`, `J03`) | `tests/review-round3.test.ts` J01, J02, J03; `e2e/multi-tab-failover.spec.ts` "releases the leader lock when stopped in the same turn" |
+| A stopped engine leaves jobs alone, and the next start scans at once | CHANGELOG (`J04`, `J06`, `J16`) | `tests/review-round3.test.ts` J04, J06, J16 |
+| Interrupted runs repeat, finished ones do not | CHANGELOG (`J05`, `J18`), README Writing Handlers | `tests/review-round3.test.ts` J05, J18, J20 |
+| Key changes are atomic and serialized across tabs | CHANGELOG (`J07`, `J08`, `J09`) | `tests/review-round3.test.ts` J07, J08, J09 |
+| Supplied keys are never replaced, and locked checkpoints defer the job | CHANGELOG (`J12`, `J15`) | `tests/review-round3.test.ts` J12, J15 |
+| Quota recovery stays inside its namespace | CHANGELOG (`J10`) | `tests/review-round3.test.ts` J10 |
+| Manual runs never reschedule a paused or failed job | CHANGELOG (`J11`, `J14`, `J17`) | `tests/review-round3.test.ts` J11, J14, J17 |
+| Records without a namespace belong to `default` | CHANGELOG (`J13`) | `tests/review-round3.test.ts` J13 |
+| `dispose()` saves state and cannot cause overlap | CHANGELOG (`J19`, `J21`) | `tests/review-round3.test.ts` J19, J21, J22 |
 | No known vulnerabilities in dependencies | README badge | `.github/workflows/ci.yml` "npm audit" |
 
 Minimum browser versions in the README come from published support tables. No test covers them.

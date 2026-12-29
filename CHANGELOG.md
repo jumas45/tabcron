@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `TabCronStorage` methods that take a job ID accept an optional `namespace`, and throw if they are called without one and the ID exists in several.
 - `triggerJob()` rejects when the job's key is locked instead of resolving without running.
 - `triggerJob()` rejects when the job is already running instead of resolving without running (`H07`).
+- **`stop()` ends runs immediately:** a run whose handler had not finished is treated as interrupted and runs again, even if the handler then returns normally (`J05`).
 
 ### Added
 - `allowDeviceKey` option on `rotateKey()`.
@@ -30,6 +31,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 26-test adversarial review verification suite (`tests/review-findings.test.ts`, F01–F26) and ADR `0009`.
 
 ### Fixed
+- Calling `stop()` right after `start()` no longer leaks the leader lock, which blocked every tab until the first one closed (`J01`). An engine stopped during promotion no longer acts as leader (`J02`), and `LeaderElection` can restart straight away (`J03`).
+- A stopped engine no longer fails, times out, or dead-letters a run (`J04`), or changes a job's schedule (`J06`).
+- The first scan after `stop()` and `start()` is no longer skipped (`J16`).
+- All key changes in a namespace share one lock and one transaction, so tabs cannot undo or half-apply each other's changes (`J07`, `J08`, `J09`).
+- A passphrase key can no longer replace a key the app supplied (`J15`), and a locked checkpoint always defers the job (`J12`).
+- Running out of space only prunes the history of the namespace that hit the limit (`J10`).
+- Manual runs of paused or failed jobs never put them back on schedule (`J11`, `J14`, `J17`).
+- `TabCronStorage` queries for `default` find records stored without a namespace (`J13`).
+- A `skip` job interrupted by `stop()` finishes that occurrence later (`J18`).
+- `dispose()` waits for interrupted runs to save their state (`J21`) and never lets another tab overlap a handler that is still running (`J19`).
 - A locked encryption key now defers a job before its handler starts, so a locked vault no longer re-runs side effects on every tick (`G01`).
 - After another tab rotates the passphrase, the leader keeps writing with the passphrase key it already holds until the new one is unlocked there (`G02`).
 - Due jobs queue for free slots, so locked or hung jobs no longer starve healthy ones (`G03`, `G04`) and `skip` jobs waiting for a slot are no longer dropped (`G05`).

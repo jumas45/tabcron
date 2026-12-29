@@ -25,7 +25,7 @@ for (const [claim, , proof] of rows) {
       continue;
     }
     const text = read(file);
-    const markers = [...rest.matchAll(/"([^"]+)"|\b([FGH]\d{2})\b/g)].map((m) => m[1] ?? m[2]);
+    const markers = [...rest.matchAll(/"([^"]+)"|\b([FGHJ]\d{2})\b/g)].map((m) => m[1] ?? m[2]);
     if (markers.length === 0) problems.push(`Name a test in ${file} (claim: ${claim})`);
     for (const marker of markers) {
       if (!text.includes(marker)) problems.push(`"${marker}" is not in ${file} (claim: ${claim})`);
@@ -34,7 +34,7 @@ for (const [claim, , proof] of rows) {
 }
 
 const recent = read('CHANGELOG.md').split(/^## \[/m).slice(1, 3).join('');
-for (const id of new Set(recent.match(/\b[FGH]\d{2}\b/g) ?? [])) {
+for (const id of new Set(recent.match(/\b[FGHJ]\d{2}\b/g) ?? [])) {
   if (!claims.includes(id)) problems.push(`CHANGELOG lists ${id} as fixed, but docs/CLAIMS.md has no row for it`);
 }
 

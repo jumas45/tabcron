@@ -183,7 +183,7 @@ export class TabCronStorage {
     if (namespace === undefined) {
       return matched;
     }
-    return matched.filter((job) => job.namespace === namespace);
+    return matched.filter((job) => (job.namespace ?? DEFAULT_NAMESPACE) === namespace);
   }
 
   public async getDueJobs(now: number, namespace?: string): Promise<StoredJobRecord[]> {
@@ -197,7 +197,7 @@ export class TabCronStorage {
       .filter(
         (job) =>
           job.status === 'active' &&
-          (namespace === undefined || job.namespace === namespace)
+          (namespace === undefined || (job.namespace ?? DEFAULT_NAMESPACE) === namespace)
       )
       .sort((a, b) => a.nextRunAt - b.nextRunAt);
   }
@@ -294,10 +294,11 @@ export class TabCronStorage {
   }
 
   /**
-   * Deletes up to `count` oldest run records across all jobs ordered by `startedAt` ascending.
+   * Deletes up to `count` oldest run records ordered by `startedAt` ascending, across all jobs
+   * in `namespace`, or in every namespace when it is omitted.
    * Used for emergency recovery when IndexedDB throws `QuotaExceededError`.
    */
-  public async pruneOldestRuns(count: number): Promise<number> {
+  public async pruneOldestRuns(count: number, namespace?: string): Promise<number> {
     if (count <= 0) return 0;
     const db = await this.getDb();
     const tx = db.transaction('runs', 'readwrite');
@@ -306,8 +307,10 @@ export class TabCronStorage {
     let deleted = 0;
     let cursor = await index.openCursor(null, 'next');
     while (cursor && deleted < count) {
-      await cursor.delete();
-      deleted += 1;
+      if (namespace === undefined || cursor.value.namespace === namespace) {
+        await cursor.delete();
+        deleted += 1;
+      }
       cursor = await cursor.continue();
     }
 
@@ -350,6 +353,23 @@ export class TabCronStorage {
   public async getKey(id: string): Promise<CryptoKey | undefined> {
     const db = await this.getDb();
     return db.get('keys', id);
+  }
+
+  /** Stores a key change and everything that refers to it in one transaction. */
+  public async putKeyState(state: {
+    key?: { id: string; value: CryptoKey };
+    meta: Record<string, unknown>;
+  }): Promise<void> {
+    const db = await this.getDb();
+    const tx = db.transaction(['keys', 'meta'], 'readwrite');
+    const writes: Promise<unknown>[] = [];
+    if (state.key) {
+      writes.push(tx.objectStore('keys').put(state.key.value, state.key.id));
+    }
+    for (const [name, value] of Object.entries(state.meta)) {
+      writes.push(tx.objectStore('meta').put(value, name));
+    }
+    await Promise.all([...writes, tx.done]);
   }
 
   // --- Metadata (PBKDF2 salts, active key IDs, etc.) ---

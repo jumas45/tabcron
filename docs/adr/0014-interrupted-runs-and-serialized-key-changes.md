@@ -1,0 +1,32 @@
+# ADR 0014: Interrupted Runs and Serialized Key Changes
+
+- **Status:** Accepted
+- **Date:** 2026-12-29
+
+## Context
+
+An independent review found 16 defects. Most had two causes. After `stop()`, a run stayed half alive: its timeout could still fail the job, and a handler that returned early was recorded as a success. And key changes used two different locks and several transactions, so tabs could interleave or leave a half-finished change behind.
+
+## Decision
+
+1. **`stop()` ends a run at once.** Its state is restored and the occurrence stays due. A handler that had already returned counts as finished. Any other outcome is discarded.
+2. **The job lock outlives the run** until the handler returns, including after `dispose()`.
+3. **One lock (`keyinit`) and one transaction per key change** in a namespace.
+4. **Manual runs never change whether a job is scheduled.** A paused or failed job keeps that status whatever happens.
+5. **Quota recovery only deletes history of its own namespace.**
+
+## Consequences
+
+### Positive
+- A stopped engine cannot change a job.
+- Losing a tab during a key change leaves either the old state or the new one.
+
+### Negative / Trade-offs
+- A handler that finishes its work after `stop()` is run again. TabCron cannot tell that apart from an early return, and repeating work is safer than losing it.
+- A handler that never returns blocks its job until its tab closes.
+- A namespace with no history of its own cannot recover from a full disk caused by another.
+- Unlocking a passphrase holds the key lock while the key is derived, which can take a few hundred milliseconds.
+
+## Alternatives Considered
+
+- **Letting handlers finish after `stop()`:** keeps completed work, but `stop()` could then take as long as the slowest handler.

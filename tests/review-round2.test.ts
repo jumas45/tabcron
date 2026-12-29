@@ -120,10 +120,9 @@ describe('Code review round 2 (v2.0.0)', () => {
   it('G06 stopping during catch_up does not repeat occurrences that already ran', async () => {
     const a = make();
     let runs = 0;
-    a.registerHandler('x', async () => {
-      runs += 1;
-      if (runs === 3) await a.stop();
-    });
+    a.registerHandler('x', () => { runs += 1; });
+    // Stop once the third run has finished. Stopping inside it would interrupt that run instead.
+    a.onEvent((ev) => { if (ev.type === 'job:completed' && runs === 3) void a.stop(); });
     await a.addJob(job('x', { misfirePolicy: 'catch_up' }));
     t += 5_000; // 5 occurrences due
     await tick(a);
@@ -194,7 +193,8 @@ describe('Code review round 2 (v2.0.0)', () => {
         namespace: 'r2', jobId: 'x', updatedAt: t, encrypted: true,
         state: { alg: 'AES-GCM', keyId: 'lost', iv: new Uint8Array(12), ciphertext: new ArrayBuffer(16) },
       });
-      await ctx.getCheckpoint();
+      // Removed again, or the next attempt would be deferred before it starts.
+      await ctx.getCheckpoint().finally(() => storage.deleteCheckpoint('x', 'r2'));
     });
     await e.addJob(job('x', { maxRetries: 1, retryDelayMs: 5_000 }));
     for (let i = 0; i < 20; i++) { t += 1_000; await tick(e); }
@@ -242,7 +242,8 @@ describe('Code review round 2 (v2.0.0)', () => {
     t = Date.UTC(2026, 0, 1, 0, 0, 30);
     const e = make();
     let runs = 0;
-    e.registerHandler('x', async () => { runs += 1; if (runs === 2) await e.stop(); });
+    e.registerHandler('x', () => { runs += 1; });
+    e.onEvent((ev) => { if (ev.type === 'job:completed' && runs === 2) void e.stop(); });
     await e.addJob(job('x', { misfirePolicy: 'catch_up', schedule: { type: 'cron', expr: '* * * * *' } }));
     t += 4 * 60_000; // 00:01, 00:02, 00:03, 00:04 are due
     await tick(e);
