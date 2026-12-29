@@ -1,3 +1,4 @@
+import { scopedName } from './names';
 import { DEFAULT_PBKDF2_ITERATIONS, TabCronCrypto, isEncryptedBlob } from './crypto';
 import { LeaderElection, type LockManagerLike } from './leader-election';
 import { computeNextRunAt, evaluateDueSchedule, validateSchedule } from './schedule';
@@ -419,7 +420,7 @@ export class SchedulerEngine {
     const metaKey = this.passphraseMetaName(keyId);
 
     const derivedKey = await LeaderElection.withExclusiveLock(
-      `tabcron:saltinit:${this.namespace}:${keyId}`,
+      scopedName('saltinit', this.namespace, keyId),
       async () => {
         const existingMeta = await this.storage.getMeta<PassphraseMetaRecord>(metaKey);
 
@@ -516,7 +517,7 @@ export class SchedulerEngine {
       });
     } else {
       await LeaderElection.withExclusiveLock(
-        `tabcron:keyinit:${this.namespace}`,
+        scopedName('keyinit', this.namespace),
         async () => {
           const keyMode = await this.storage.getMeta<string>(this.keyModeMetaName());
           if ((keyMode === 'passphrase' || this.suppliedKeyId) && !options.allowDeviceKey) {
@@ -601,6 +602,7 @@ export class SchedulerEngine {
         consecutiveFailures: preserveLiveState ? (existing!.consecutiveFailures ?? 0) : 0,
         activeRunId: preserveLiveState ? existing!.activeRunId : undefined,
         previousStatus: preserveLiveState ? existing!.previousStatus : undefined,
+        retryFor: scheduleUnchanged ? existing!.retryFor : undefined,
         crashCount: preserveLiveState ? (existing!.crashCount ?? 0) : 0,
         status: preserveLiveState ? existing!.status : (input.status ?? 'active'),
         createdAt: preserveLiveState ? existing!.createdAt : now,
@@ -656,6 +658,7 @@ export class SchedulerEngine {
       job.status = 'active';
       job.consecutiveFailures = 0;
       job.crashCount = 0;
+      job.retryFor = undefined;
       job.nextRunAt = computeNextRunAt(job.schedule, now);
       job.updatedAt = now;
       await this.storage.putJob(job);
@@ -742,12 +745,10 @@ export class SchedulerEngine {
       } else if (deadLettered) {
         fresh.status = 'failed';
       } else {
-        // Leave an overdue `nextRunAt` alone so the next scan applies the misfire policy and
-        // catch_up still knows which occurrences remain. `skip` would drop the interrupted
-        // occurrence, so make that one due now.
+        // Run the interrupted occurrence again, whatever the misfire policy says about lateness.
         fresh.status = 'active';
-        if (fresh.misfirePolicy === 'skip' && fresh.nextRunAt < now) {
-          fresh.nextRunAt = now;
+        if (fresh.nextRunAt <= now) {
+          fresh.retryFor ??= fresh.nextRunAt;
         }
       }
 
@@ -912,7 +913,12 @@ export class SchedulerEngine {
       return;
     }
 
-    const plan = evaluateDueSchedule(job.schedule, job.nextRunAt, seenDueAt, job.misfirePolicy, {
+    // A retry belongs to an occurrence that already started, so `skip` must not drop it, and
+    // catch_up counts from that occurrence rather than from when the retry became due.
+    const isRetry = job.retryFor !== undefined;
+    const policy = isRetry && job.misfirePolicy === 'skip' ? 'run_once' : job.misfirePolicy;
+    const firstOccurrence = job.retryFor ?? job.nextRunAt;
+    const plan = evaluateDueSchedule(job.schedule, firstOccurrence, seenDueAt, policy, {
       misfireGraceMs: this.misfireGraceMs,
       maxCatchUpRuns: this.maxCatchUpRuns,
     });
@@ -930,7 +936,8 @@ export class SchedulerEngine {
       return;
     }
 
-    let occurrence = job.nextRunAt;
+    let occurrence = firstOccurrence;
+    let storedNextRunAt = job.nextRunAt;
     for (let remaining = plan.runsToExecute; remaining > 0; remaining--) {
       let nextRunAt: number;
       if (remaining > 1) {
@@ -945,7 +952,8 @@ export class SchedulerEngine {
       const succeeded = await this.executeJob(jobId, {
         isManual: false,
         generation,
-        expectedNextRunAt: occurrence,
+        expectedNextRunAt: storedNextRunAt,
+        occurrence,
         nextRunAtAfterSuccess: nextRunAt,
       });
 
@@ -954,12 +962,13 @@ export class SchedulerEngine {
         return;
       }
       occurrence = nextRunAt;
+      storedNextRunAt = nextRunAt;
     }
   }
 
   private withJobStateLock<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
     return LeaderElection.withExclusiveLock(
-      `tabcron:jobstate:${this.namespace}:${jobId}`,
+      scopedName('jobstate', this.namespace, jobId),
       fn,
       this.hasLockManagerOverride ? this.lockManager : undefined
     );
@@ -991,8 +1000,10 @@ export class SchedulerEngine {
       isManual: boolean;
       /** Scheduled runs only: the engine generation that dispatched this run. */
       generation?: number;
-      /** Scheduled runs only: the occurrence this run is for. */
+      /** Scheduled runs only: `nextRunAt` as last read. The run is dropped if it has changed. */
       expectedNextRunAt?: number;
+      /** Scheduled runs only: the scheduled time this run is for. */
+      occurrence?: number;
       nextRunAtAfterSuccess: number;
     }
   ): Promise<boolean> {
@@ -1021,6 +1032,9 @@ export class SchedulerEngine {
         this.namespace
       );
       if (!acquired.acquired) {
+        if (opts.isManual) {
+          throw new Error(`TabCron: Job "${jobId}" is already running.`);
+        }
         return false;
       }
       releaseJobLock = (): Promise<void> => {
@@ -1223,6 +1237,7 @@ export class SchedulerEngine {
           current.lastRunAt = finishedAt;
           current.consecutiveFailures = 0;
           current.crashCount = 0;
+          current.retryFor = undefined;
           // Keep timing that addJob() or resumeJob() changed while this run was in progress.
           if (current.nextRunAt === job.nextRunAt && schedulesEqual(current.schedule, job.schedule)) {
             current.nextRunAt = opts.nextRunAtAfterSuccess;
@@ -1333,8 +1348,10 @@ export class SchedulerEngine {
                 ? 'paused'
                 : 'active';
             current.nextRunAt = finishedAt + backoffMs;
+            current.retryFor = opts.occurrence ?? current.retryFor ?? finishedAt;
           } else {
             current.status = pausedDuringRun ? 'paused' : 'failed';
+            current.retryFor = undefined;
           }
 
           await this.withQuotaRecovery(() => this.storage.putJob(current));
@@ -1421,20 +1438,20 @@ export class SchedulerEngine {
 
   private storageKeyName(keyId: string): string {
     return keyId === 'default'
-      ? `tabcron:key:${this.namespace}`
-      : `tabcron:key:${this.namespace}:${keyId}`;
+      ? scopedName('key', this.namespace)
+      : scopedName('key', this.namespace, keyId);
   }
 
   private activeKeyMetaName(): string {
-    return `tabcron:active-key:${this.namespace}`;
+    return scopedName('active-key', this.namespace);
   }
 
   private keyModeMetaName(): string {
-    return `tabcron:keymode:${this.namespace}`;
+    return scopedName('keymode', this.namespace);
   }
 
   private passphraseMetaName(keyId: string): string {
-    return `tabcron:passphrase-meta:${this.namespace}:${keyId}`;
+    return scopedName('passphrase-meta', this.namespace, keyId);
   }
 
   private async getActiveEncryptionKey(): Promise<{ keyId: string; key: CryptoKey }> {
@@ -1476,7 +1493,7 @@ export class SchedulerEngine {
     }
 
     return LeaderElection.withExclusiveLock(
-      `tabcron:keyinit:${this.namespace}`,
+      scopedName('keyinit', this.namespace),
       async () => {
         const latestKeyMode = await this.storage.getMeta<string>(this.keyModeMetaName());
         const latestActiveId =
@@ -1588,7 +1605,7 @@ export class SchedulerEngine {
 
   private ensureChannel(): void {
     if (!this.channel && !this.disposed && typeof BroadcastChannel !== 'undefined') {
-      this.channel = new BroadcastChannel(`tabcron:events:${this.namespace}`);
+      this.channel = new BroadcastChannel(scopedName('events', this.namespace));
       this.channel.onmessage = (msg) => {
         const ev = msg.data as TabCronEvent | undefined;
         if (!ev || typeof ev.type !== 'string') return;

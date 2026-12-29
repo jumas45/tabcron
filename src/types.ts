@@ -54,6 +54,8 @@ export interface JobDefinition<TPayload = unknown> {
   consecutiveFailures?: number;
   /** Consecutive runs interrupted by a closed or crashed tab. Reset when a run finishes. */
   crashCount?: number;
+  /** The scheduled time a pending retry is for. `nextRunAt` is then when the retry is due. */
+  retryFor?: number;
   /** Currently executing runId, used to fence stale/timed-out checkpoint and status writes. */
   activeRunId?: string;
   /** Status prior to entering "running", used to restore paused/failed jobs on recovery or clean stop. */

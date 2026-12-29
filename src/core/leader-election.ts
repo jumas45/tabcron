@@ -1,3 +1,4 @@
+import { scopedName } from './names';
 import type { LeaderElectionOptions } from '../types';
 
 export type LockManagerLike = Pick<LockManager, 'request' | 'query'>;
@@ -25,7 +26,7 @@ export class LeaderElection {
 
   constructor(options: LeaderElectionOptions) {
     const namespace = options.namespace ?? 'default';
-    this.lockName = `tabcron:leader:${namespace}`;
+    this.lockName = scopedName('leader', namespace);
     this.lockManager = options.lockManager;
     this.hasLockManagerOverride = 'lockManager' in options;
     this.logger = options.logger;
@@ -149,7 +150,7 @@ export class LeaderElection {
       let settled = false;
       const lockDone = manager
         .request(
-          `tabcron:job:${namespace}:${jobId}`,
+          scopedName('job', namespace, jobId),
           { mode: 'exclusive', ifAvailable: true },
           (lock) => {
             if (!lock) {
@@ -216,7 +217,7 @@ export class LeaderElection {
     if (!manager || typeof manager.query !== 'function') return false;
 
     const snapshot = await manager.query();
-    const target = `tabcron:job:${namespace}:${jobId}`;
+    const target = scopedName('job', namespace, jobId);
     return snapshot.held?.some((lock) => lock.name === target) ?? false;
   }
 }

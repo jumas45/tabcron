@@ -1,3 +1,4 @@
+import { scopedName } from './core/names';
 import { SchedulerEngine, type SchedulerEngineOptions } from './core/scheduler';
 import type {
   JobDefinition,
@@ -105,7 +106,7 @@ export class TabCronClient {
 
     // Mirror cross-tab lifecycle events into subscribe() so standby tabs receive leader events automatically.
     if (typeof BroadcastChannel !== 'undefined') {
-      this.broadcastChannel = new BroadcastChannel(`tabcron:events:${this.namespace}`);
+      this.broadcastChannel = new BroadcastChannel(scopedName('events', this.namespace));
       this.broadcastChannel.onmessage = (msg) => {
         const ev = msg.data as TabCronEvent | undefined;
         if (!ev || typeof ev.type !== 'string') return;

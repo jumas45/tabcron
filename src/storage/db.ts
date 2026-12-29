@@ -87,16 +87,17 @@ function namespaceRange(namespace: string): IDBKeyRange {
  * it is omitted, and throw if the job ID then matches more than one.
  */
 export class TabCronStorage {
-  private readonly dbName: string;
+  /** Name of the underlying IndexedDB database. */
+  public readonly name: string;
   private dbPromise: Promise<IDBPDatabase<TabCronDBSchema>> | null = null;
 
-  constructor(dbName = DEFAULT_DB_NAME) {
-    this.dbName = dbName;
+  constructor(name = DEFAULT_DB_NAME) {
+    this.name = name;
   }
 
   private async getDb(): Promise<IDBPDatabase<TabCronDBSchema>> {
     if (!this.dbPromise) {
-      this.dbPromise = openDB<TabCronDBSchema>(this.dbName, DB_VERSION, {
+      this.dbPromise = openDB<TabCronDBSchema>(this.name, DB_VERSION, {
         upgrade(db) {
           // Layouts older than v5 were never used outside development, so they are discarded.
           for (const name of [...db.objectStoreNames]) {

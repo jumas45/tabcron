@@ -287,7 +287,7 @@ npm run examples:dev
 - `dispose()` — Permanently detach listeners and close the worker RPC channel / `BroadcastChannel`.
 - `addJob(input)` — Validate schedule, optionally encrypt payload, and persist a job.
 - `pauseJob(jobId)` / `resumeJob(jobId)` / `removeJob(jobId)` — Lifecycle control (`removeJob` atomically deletes job, checkpoint, and run history).
-- `triggerJob(jobId)` — Manually execute a job immediately (even if paused).
+- `triggerJob(jobId)` — Manually execute a job immediately (even if paused). Rejects if the job is already running or its key is locked.
 - `listJobs()` / `getJob(jobId)` / `getRuns(jobId, limit?)` / `getStatus()` — Read state and bounded newest-first run history.
 - `unlockWithPassphrase(passphrase, options?)` — Derive a non-extractable AES-256-GCM key purely in worker memory (PBKDF2-SHA256) without writing key material to IndexedDB.
 - `rotateKey(options?)` — Rotate to a new versioned `keyId` (auto-generated or passphrase-derived) while keeping older keys readable for existing encrypted jobs and checkpoints. Rejects a `newKeyId` that already names a different key.
@@ -378,7 +378,7 @@ npm run check:docs
 - [docs/use-cases/README.md](./docs/use-cases/README.md) — Detailed Agentic AI use-case architecture guides (`01`–`03`)
 - [AGENTS.md](./AGENTS.md) — Mandatory red-green-refactor TDD workflow and documentation rules
 - [docs/BUILD.md](./docs/BUILD.md) — Build, test, demo, examples studio, and release guide
-- [docs/adr/README.md](./docs/adr/README.md) — Architecture Decision Records (`0001`–`0012`)
+- [docs/adr/README.md](./docs/adr/README.md) — Architecture Decision Records (`0001`–`0013`)
 - [docs/CLAIMS.md](./docs/CLAIMS.md) — Every documented claim and the test that proves it
 - [CHANGELOG.md](./CHANGELOG.md) — Keep a Changelog release history
 

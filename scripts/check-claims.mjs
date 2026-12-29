@@ -1,7 +1,7 @@
 /**
  * Checks that every row of docs/CLAIMS.md points at proof that exists: each named file must be
  * there, and each finding ID or quoted title after it must appear in that file. It also checks
- * that every fix the changelog lists as unreleased has a row.
+ * that every finding ID in the unreleased and latest changelog sections has a row.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -25,7 +25,7 @@ for (const [claim, , proof] of rows) {
       continue;
     }
     const text = read(file);
-    const markers = [...rest.matchAll(/"([^"]+)"|\b([FG]\d{2})\b/g)].map((m) => m[1] ?? m[2]);
+    const markers = [...rest.matchAll(/"([^"]+)"|\b([FGH]\d{2})\b/g)].map((m) => m[1] ?? m[2]);
     if (markers.length === 0) problems.push(`Name a test in ${file} (claim: ${claim})`);
     for (const marker of markers) {
       if (!text.includes(marker)) problems.push(`"${marker}" is not in ${file} (claim: ${claim})`);
@@ -33,8 +33,8 @@ for (const [claim, , proof] of rows) {
   }
 }
 
-const unreleased = read('CHANGELOG.md').split(/^## \[/m)[1] ?? '';
-for (const id of new Set(unreleased.match(/`[FG]\d{2}`/g) ?? [])) {
+const recent = read('CHANGELOG.md').split(/^## \[/m).slice(1, 3).join('');
+for (const id of new Set(recent.match(/\b[FGH]\d{2}\b/g) ?? [])) {
   if (!claims.includes(id)) problems.push(`CHANGELOG lists ${id} as fixed, but docs/CLAIMS.md has no row for it`);
 }
 
