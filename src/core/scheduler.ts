@@ -2,6 +2,7 @@ import { DEFAULT_PBKDF2_ITERATIONS, TabCronCrypto, isEncryptedBlob } from './cry
 import { LeaderElection, type LockManagerLike } from './leader-election';
 import { computeNextRunAt, evaluateDueSchedule, validateSchedule } from './schedule';
 import { TabCronStorage, defaultDbNameForNamespace } from '../storage/db';
+import { adoptLegacyJob, importLegacyNamespace } from '../storage/legacy';
 import type {
   DeadLetterInfo,
   EncryptedBlob,
@@ -50,6 +51,11 @@ interface PassphraseMetaRecord {
   salt: Uint8Array;
   iterations: number;
   verifier: EncryptedBlob;
+  /**
+   * Set when a v1 vault was upgraded without any encrypted data to prove the passphrase right.
+   * Until such data exists, a different passphrase may still replace it.
+   */
+  provisional?: boolean;
 }
 
 interface PassphraseVerifierPayload {
@@ -63,6 +69,8 @@ interface ActiveRunControl {
   markCleanAbort: () => void;
 }
 
+/** PBKDF2 iterations v1 used by default. It stored only the salt, not the count. */
+const V1_PBKDF2_ITERATIONS = 310_000;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_RETRY_DELAY_MS = 5_000;
@@ -161,6 +169,8 @@ function scheduleSafeTimeout(callback: () => void, delayMs: number): () => void 
 export class SchedulerEngine {
   private readonly namespace: string;
   private readonly storage: TabCronStorage;
+  private readonly ownsStorage: boolean;
+  private storageReady: Promise<void> | null = null;
   private readonly lockManager?: LockManagerLike;
   private readonly hasLockManagerOverride: boolean;
   private readonly logger: TabCronLogger;
@@ -206,6 +216,7 @@ export class SchedulerEngine {
 
   constructor(options: SchedulerEngineOptions = {}) {
     this.namespace = options.namespace ?? 'default';
+    this.ownsStorage = options.storage === undefined;
     this.storage =
       options.storage ?? new TabCronStorage(defaultDbNameForNamespace(this.namespace));
     this.lockManager = options.lockManager;
@@ -263,6 +274,24 @@ export class SchedulerEngine {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  /** Migrates data left by earlier versions, once, before this engine first reads storage. */
+  private prepareStorage(): Promise<void> {
+    this.storageReady ??= (async () => {
+      if (this.ownsStorage && this.namespace !== 'default') {
+        await LeaderElection.withExclusiveLock(
+          `tabcron:legacy-import:${this.namespace}`,
+          () => importLegacyNamespace(this.storage, this.namespace),
+          this.hasLockManagerOverride ? this.lockManager : undefined
+        );
+      }
+      await this.storage.claimUnownedRecords(this.namespace);
+    })().catch((err) => {
+      this.storageReady = null; // retry on next use
+      throw err;
+    });
+    return this.storageReady;
   }
 
   /**
@@ -413,6 +442,7 @@ export class SchedulerEngine {
   ): Promise<{ keyId: string }> {
     const keyId = options.keyId ?? 'passphrase';
     const metaKey = this.passphraseMetaName(keyId);
+    await this.prepareStorage();
     const legacySaltKey = `tabcron:salt:${this.namespace}:${keyId}`;
 
     const derivedKey = await LeaderElection.withExclusiveLock(
@@ -432,38 +462,50 @@ export class SchedulerEngine {
             existingMeta.iterations
           );
 
+          let verified = true;
           try {
-            const verified = await this.cryptoHelper.decryptJSON<PassphraseVerifierPayload>(
+            const proof = await this.cryptoHelper.decryptJSON<PassphraseVerifierPayload>(
               candidateKey,
               existingMeta.verifier
             );
             if (
-              verified.kind !== 'tabcron-verifier' ||
-              verified.namespace !== this.namespace ||
-              verified.keyId !== keyId
+              proof.kind !== 'tabcron-verifier' ||
+              proof.namespace !== this.namespace ||
+              proof.keyId !== keyId
             ) {
               throw new Error('Verifier payload mismatch');
             }
           } catch {
-            throw new Error(`TabCron: Invalid passphrase for key "${keyId}".`);
+            const replaceable =
+              existingMeta.provisional === true &&
+              (await this.testKeyAgainstData(candidateKey, keyId)) !== 'mismatch';
+            if (!replaceable) {
+              throw new Error(`TabCron: Invalid passphrase for key "${keyId}".`);
+            }
+            verified = false;
           }
 
-          await this.storage.putMeta(this.keyModeMetaName(), 'passphrase');
-          if (options.makeActive !== false) {
-            await this.storage.putMeta(this.activeKeyMetaName(), keyId);
+          if (verified) {
+            await this.storage.putMeta(this.keyModeMetaName(), 'passphrase');
+            if (options.makeActive !== false) {
+              await this.storage.putMeta(this.activeKeyMetaName(), keyId);
+            }
+            return candidateKey;
           }
-          return candidateKey;
         }
 
-        // First-time initialization (or upgrade from legacy salt-only record)
+        // First-time initialization (or upgrade from a v1 salt-only record)
         const legacySalt = await this.storage.getMeta<Uint8Array>(legacySaltKey);
-        const salt =
-          legacySalt instanceof Uint8Array && legacySalt.byteLength > 0
-            ? legacySalt
-            : TabCronCrypto.generateSalt();
-        const iterations = options.iterations ?? DEFAULT_PBKDF2_ITERATIONS;
+        const isLegacy = legacySalt instanceof Uint8Array && legacySalt.byteLength > 0;
+        const salt = isLegacy ? legacySalt : TabCronCrypto.generateSalt();
+        const iterations =
+          options.iterations ?? (isLegacy ? V1_PBKDF2_ITERATIONS : DEFAULT_PBKDF2_ITERATIONS);
 
         const key = await TabCronCrypto.deriveKeyFromPassphrase(passphrase, salt, iterations);
+        const evidence = isLegacy ? await this.testKeyAgainstData(key, keyId) : 'none';
+        if (evidence === 'mismatch') {
+          throw new Error(`TabCron: Invalid passphrase for key "${keyId}".`);
+        }
         const verifier = await this.cryptoHelper.encryptJSON<PassphraseVerifierPayload>(
           key,
           { kind: 'tabcron-verifier', namespace: this.namespace, keyId },
@@ -474,6 +516,7 @@ export class SchedulerEngine {
           salt,
           iterations,
           verifier,
+          ...(isLegacy && evidence === 'none' ? { provisional: true } : {}),
         } satisfies PassphraseMetaRecord);
         await this.storage.putMeta(this.keyModeMetaName(), 'passphrase');
         if (options.makeActive !== false) {
@@ -493,11 +536,34 @@ export class SchedulerEngine {
     return { keyId };
   }
 
+  /** Checks a derived key against data already encrypted under `keyId` in this namespace. */
+  private async testKeyAgainstData(
+    key: CryptoKey,
+    keyId: string
+  ): Promise<'match' | 'mismatch' | 'none'> {
+    const [jobs, checkpoints] = await Promise.all([
+      this.storage.getAllJobs(this.namespace),
+      this.storage.getAllCheckpoints(this.namespace),
+    ]);
+    let result: 'mismatch' | 'none' = 'none';
+    for (const value of [...jobs.map((j) => j.payload), ...checkpoints.map((c) => c.state)]) {
+      if (!isEncryptedBlob(value) || value.keyId !== keyId) continue;
+      try {
+        await this.cryptoHelper.decryptJSON(key, value);
+        return 'match';
+      } catch {
+        result = 'mismatch';
+      }
+    }
+    return result;
+  }
+
   /**
    * Rotates the active encryption key while keeping previous keys accessible for decrypting
    * existing jobs and checkpoints, and notifies peer tabs over BroadcastChannel.
    */
   public async rotateKey(options: RotateKeyOptions = {}): Promise<{ keyId: string }> {
+    await this.prepareStorage();
     const now = this.now();
     const newKeyId =
       options.newKeyId ?? `k_${now}_${Math.random().toString(36).slice(2, 8)}`;
@@ -543,6 +609,7 @@ export class SchedulerEngine {
       throw new Error('TabCron: Job handler name must be a non-empty string.');
     }
     validateSchedule(input.schedule);
+    await this.prepareStorage();
 
     let storedPayload: unknown = input.payload;
     if (input.encryptPayload && input.payload !== undefined) {
@@ -552,16 +619,22 @@ export class SchedulerEngine {
 
     const record = await this.withJobStateLock(input.id, async () => {
       const now = this.now();
-      const existing = await this.storage.getJob(input.id);
-      const isSameNamespaceExisting =
-        existing !== undefined && (existing.namespace ?? 'default') === this.namespace;
-      const preserveLiveState = isSameNamespaceExisting && !input.overwrite;
+      let existing = await this.getJob(input.id);
+      if (
+        !existing &&
+        this.ownsStorage &&
+        this.namespace !== 'default' &&
+        (await adoptLegacyJob(this.storage, this.namespace, input.id, input.handler))
+      ) {
+        existing = await this.getJob(input.id);
+      }
+      const preserveLiveState = existing !== undefined && !input.overwrite;
 
       const scheduleUnchanged =
-        preserveLiveState && schedulesEqual(existing.schedule, input.schedule);
+        preserveLiveState && schedulesEqual(existing!.schedule, input.schedule);
 
       const nextRunAt = scheduleUnchanged
-        ? existing.nextRunAt
+        ? existing!.nextRunAt
         : computeNextRunAt(input.schedule, now);
 
       const nextRecord: StoredJobRecord = {
@@ -578,13 +651,13 @@ export class SchedulerEngine {
         encryptCheckpoints: input.encryptCheckpoints ?? false,
         payload: storedPayload,
         nextRunAt,
-        lastRunAt: preserveLiveState ? existing.lastRunAt : undefined,
-        consecutiveFailures: preserveLiveState ? (existing.consecutiveFailures ?? 0) : 0,
-        activeRunId: preserveLiveState ? existing.activeRunId : undefined,
-        previousStatus: preserveLiveState ? existing.previousStatus : undefined,
-        crashCount: preserveLiveState ? (existing.crashCount ?? 0) : 0,
-        status: preserveLiveState ? existing.status : (input.status ?? 'active'),
-        createdAt: preserveLiveState ? existing.createdAt : now,
+        lastRunAt: preserveLiveState ? existing!.lastRunAt : undefined,
+        consecutiveFailures: preserveLiveState ? (existing!.consecutiveFailures ?? 0) : 0,
+        activeRunId: preserveLiveState ? existing!.activeRunId : undefined,
+        previousStatus: preserveLiveState ? existing!.previousStatus : undefined,
+        crashCount: preserveLiveState ? (existing!.crashCount ?? 0) : 0,
+        status: preserveLiveState ? existing!.status : (input.status ?? 'active'),
+        createdAt: preserveLiveState ? existing!.createdAt : now,
         updatedAt: now,
       };
 
@@ -606,19 +679,18 @@ export class SchedulerEngine {
   }
 
   public async listJobs(): Promise<StoredJobRecord[]> {
+    await this.prepareStorage();
     return this.storage.getAllJobs(this.namespace);
   }
 
   public async getJob(jobId: string): Promise<StoredJobRecord | undefined> {
-    const job = await this.storage.getJob(jobId);
-    if (!job || (job.namespace ?? 'default') !== this.namespace) {
-      return undefined;
-    }
-    return job;
+    await this.prepareStorage();
+    return this.storage.getJob(jobId, this.namespace);
   }
 
   public async getRuns(jobId: string, limit?: number): Promise<JobRunRecord[]> {
-    return this.storage.getRunsForJob(jobId, limit);
+    await this.prepareStorage();
+    return this.storage.getRunsForJob(jobId, limit, this.namespace);
   }
 
   public async pauseJob(jobId: string): Promise<void> {
@@ -654,7 +726,7 @@ export class SchedulerEngine {
       if (!existing) {
         return;
       }
-      await this.storage.deleteJob(jobId);
+      await this.storage.deleteJob(jobId, this.namespace);
       this.emit({ type: 'job:removed', jobId, timestamp: this.now() });
     });
   }
@@ -677,6 +749,7 @@ export class SchedulerEngine {
    * crashes use their own counter and only repeated ones dead-letter the job.
    */
   public async recoverOrphanedJobs(): Promise<string[]> {
+    await this.prepareStorage();
     const runningJobs = await this.storage.getJobsByStatus('running', this.namespace);
     const recovered: string[] = [];
 
@@ -753,6 +826,7 @@ export class SchedulerEngine {
     try {
       await this.withQuotaRecovery(() =>
         this.storage.putRun({
+          namespace: this.namespace,
           runId: result.runId,
           jobId,
           startedAt: result.startedAt,
@@ -844,6 +918,7 @@ export class SchedulerEngine {
         }
       }
 
+      await this.prepareStorage();
       const dueJobs = await this.storage.getDueJobs(now, this.namespace);
       if (this.stopped || this.disposed || this.runGeneration !== myGen) {
         return;
@@ -962,7 +1037,7 @@ export class SchedulerEngine {
     if (!job.encryptCheckpoints) {
       return null;
     }
-    const checkpoint = await this.storage.getCheckpoint(job.id);
+    const checkpoint = await this.storage.getCheckpoint(job.id, this.namespace);
     if (checkpoint?.encrypted && isEncryptedBlob(checkpoint.state)) {
       await this.resolveDecryptionKey(checkpoint.state.keyId);
     }
@@ -1130,7 +1205,7 @@ export class SchedulerEngine {
           signal: controller.signal,
           payload,
           getCheckpoint: async <TState = unknown>(): Promise<TState | null> => {
-            const cp = await this.storage.getCheckpoint(job.id);
+            const cp = await this.storage.getCheckpoint(job.id, this.namespace);
             if (!cp) return null;
             if (cp.encrypted && isEncryptedBlob(cp.state)) {
               const key = await this.resolveDecryptionKey(cp.state.keyId);
@@ -1150,6 +1225,7 @@ export class SchedulerEngine {
               await assertActiveRunFenced();
               await this.withQuotaRecovery(() =>
                 this.storage.putCheckpoint({
+                  namespace: this.namespace,
                   jobId: job.id,
                   updatedAt: this.now(),
                   encrypted,
@@ -1161,7 +1237,7 @@ export class SchedulerEngine {
           clearCheckpoint: async (): Promise<void> => {
             await this.withJobStateLock(job.id, async () => {
               await assertActiveRunFenced();
-              await this.storage.deleteCheckpoint(job.id);
+              await this.storage.deleteCheckpoint(job.id, this.namespace);
             });
           },
         };
@@ -1224,6 +1300,7 @@ export class SchedulerEngine {
         try {
           await this.withQuotaRecovery(() =>
             this.storage.putRun({
+              namespace: this.namespace,
               runId,
               jobId: job.id,
               startedAt,
@@ -1332,6 +1409,7 @@ export class SchedulerEngine {
         try {
           await this.withQuotaRecovery(() =>
             this.storage.putRun({
+              namespace: this.namespace,
               runId,
               jobId: job.id,
               startedAt,
@@ -1470,6 +1548,12 @@ export class SchedulerEngine {
           return { keyId: latestActiveId, key: existing };
         }
 
+        // v1 did not record that a vault uses a passphrase, but it did leave a salt behind.
+        const v1Salts = await this.storage.getMetaKeys(`tabcron:salt:${this.namespace}:`);
+        if (v1Salts.length > 0) {
+          throw new KeyLockedError(v1Salts[0]!.slice(`tabcron:salt:${this.namespace}:`.length));
+        }
+
         const generated = await TabCronCrypto.generateKey();
         await this.storage.putKey(storageName, generated);
         await this.storage.putMeta(this.keyModeMetaName(), 'idb');
@@ -1551,11 +1635,15 @@ export class SchedulerEngine {
   }
 
   private async pruneJobRuns(jobId: string, now: number): Promise<void> {
-    await this.storage.pruneRuns(jobId, {
-      maxRunsPerJob: this.maxRunsPerJob,
-      olderThanTimestamp:
-        this.runRetentionMs !== undefined ? now - this.runRetentionMs : undefined,
-    });
+    await this.storage.pruneRuns(
+      jobId,
+      {
+        maxRunsPerJob: this.maxRunsPerJob,
+        olderThanTimestamp:
+          this.runRetentionMs !== undefined ? now - this.runRetentionMs : undefined,
+      },
+      this.namespace
+    );
   }
 
   private ensureChannel(): void {

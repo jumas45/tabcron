@@ -140,15 +140,16 @@ test.describe('TabCron multi-tab E2E failover & encryption', () => {
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
       });
-      const readRecord = (storeName: string, key: string) =>
+      // Storage v5 keys records by [namespace, jobId], so look them up through the job ID index.
+      const readRecord = (storeName: string, indexName: string, key: string) =>
         new Promise<any>((resolve, reject) => {
           const tx = db.transaction(storeName, 'readonly');
-          const req = tx.objectStore(storeName).get(key);
+          const req = tx.objectStore(storeName).index(indexName).get(key);
           req.onsuccess = () => resolve(req.result);
           req.onerror = () => reject(req.error);
         });
-      const job = await readRecord('jobs', 'encrypted-job');
-      const cp = await readRecord('checkpoints', 'encrypted-job');
+      const job = await readRecord('jobs', 'id', 'encrypted-job');
+      const cp = await readRecord('checkpoints', 'jobId', 'encrypted-job');
       db.close();
       return {
         payloadAlg: job?.payload?.alg,
@@ -170,6 +171,75 @@ test.describe('TabCron multi-tab E2E failover & encryption', () => {
     expect(rawCheck.cpAlg).toBe('AES-GCM');
     expect(rawCheck.cpIvBytes).toBe(12);
     expect(rawCheck.cpCipherBytes).toBeGreaterThan(0);
+  });
+
+  test('upgrades a v1 database in a real browser and keeps the job, its checkpoint and its history', async ({
+    page,
+  }) => {
+    const slug = `upgrade_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const dbName = `tabcron_e2e_${slug}`;
+    await page.goto('/styles.css'); // same origin, without starting TabCron
+    await page.evaluate(async (name) => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const req = indexedDB.open(name, 3);
+        req.onupgradeneeded = () => {
+          const jobs = req.result.createObjectStore('jobs', { keyPath: 'id' });
+          jobs.createIndex('nextRunAt', 'nextRunAt');
+          jobs.createIndex('status', 'status');
+          const runs = req.result.createObjectStore('runs', { keyPath: 'runId' });
+          runs.createIndex('jobId', 'jobId');
+          runs.createIndex('startedAt', 'startedAt');
+          runs.createIndex('byJobStartedAt', ['jobId', 'startedAt']);
+          req.result
+            .createObjectStore('checkpoints', { keyPath: 'jobId' })
+            .createIndex('updatedAt', 'updatedAt');
+          req.result.createObjectStore('keys');
+          req.result.createObjectStore('meta');
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      const now = Date.now();
+      const tx = db.transaction(['jobs', 'runs', 'checkpoints'], 'readwrite');
+      tx.objectStore('jobs').put({
+        id: 'v1-job', name: 'From v1', handler: 'agent-loop',
+        schedule: { type: 'interval', ms: 3_600_000 }, misfirePolicy: 'run_once', maxRetries: 3,
+        timeoutMs: 30_000, nextRunAt: now + 3_600_000, status: 'paused', createdAt: now, updatedAt: now,
+      });
+      tx.objectStore('checkpoints').put({
+        jobId: 'v1-job', updatedAt: now, encrypted: false,
+        state: { step: 7, lastRunAt: now, lastPayloadKeys: [], notes: [] },
+      });
+      tx.objectStore('runs').put({
+        runId: 'v1-run', jobId: 'v1-job', startedAt: now, finishedAt: now, status: 'success', attempt: 1,
+      });
+      await new Promise((resolve) => { tx.oncomplete = resolve; });
+      db.close();
+    }, dbName);
+
+    await page.goto(`/?ns=${slug}&db=${dbName}&tick=200`);
+    await expect(page.getByTestId('job-checkpoint-v1-job')).toContainText('Step 7', { timeout: 10_000 });
+
+    const owners = await page.evaluate(async (name) => {
+      const db = await new Promise<IDBDatabase>((resolve) => {
+        const req = indexedDB.open(name);
+        req.onsuccess = () => resolve(req.result);
+      });
+      const all = (store: string) =>
+        new Promise<any[]>((resolve) => {
+          const req = db.transaction(store).objectStore(store).getAll();
+          req.onsuccess = () => resolve(req.result);
+        });
+      const result = {
+        job: (await all('jobs'))[0]?.namespace,
+        status: (await all('jobs'))[0]?.status,
+        checkpoint: (await all('checkpoints'))[0]?.namespace,
+        run: (await all('runs'))[0]?.namespace,
+      };
+      db.close();
+      return result;
+    }, dbName);
+    expect(owners).toEqual({ job: slug, status: 'paused', checkpoint: slug, run: slug });
   });
 
   test('streams live job completion events to standby tabs over BroadcastChannel', async ({

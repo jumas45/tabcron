@@ -20,7 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `stop()` cancels runs that are still starting (`G19`).
 - Timing set by `addJob()` or `resumeJob()` during a run is kept when the run finishes (`G21`).
 
+- The same job ID can now exist in several namespaces that share one `TabCronStorage` without overwriting jobs or exposing checkpoints and run history (`G07`, `G08`).
+- Namespaces such as `team/a` and `team_a` no longer share a default database (`G09`).
+- Jobs stored by v1 survive the upgrade (`G10`). In a database you pass in, the first namespace to open it claims them. In v1's shared default database, a job moves over when an app registers the same ID and handler.
+- Data encrypted with a v1 passphrase still decrypts (`G11`), and a typo at the first unlock after upgrading no longer locks out the right passphrase (`G12`).
+
 ### Changed
+- **IndexedDB schema v5:** jobs and checkpoints are keyed by `[namespace, jobId]`. Tabs still running an older version lose storage access once a new tab upgrades the database, until they reload.
+- `TabCronStorage` methods that take a job ID accept an optional `namespace`, and throw if they are called without one and the ID exists in several.
 - `triggerJob()` rejects when the job's key is locked instead of resolving without running.
 - Updated `AGENTS.md` with mandatory full verification commands, pre-code invariants, 10-point failure checklist, `docs/CLAIMS.md` proof rules, independent review policy, and Definition of Done report template.
 
