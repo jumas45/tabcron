@@ -102,4 +102,6 @@ npm run check:docs
 1. Ensure `npm audit` (0 vulnerabilities), `npm test`, `npm run test:e2e` (Chromium + Firefox + WebKit), `npm run typecheck`, `npm run build`, `npm run check:docs`, `npm run demo:build`, and `npm run examples:build` all pass cleanly.
 2. Verify all significant decisions have Accepted ADRs in `docs/adr/` and are listed in `docs/adr/README.md`.
 3. Move entries under `## [Unreleased]` in `CHANGELOG.md` into a new versioned heading with release date.
-4. Bump `version` in `package.json`, tag the release, and publish with `npm publish`.
+4. Raise the version with `npm version <version> --no-git-tag-version`, which updates `package.json` and `package-lock.json`. Merge this and the changelog into `main` through a PR.
+5. On GitHub, open **Actions > Release > Run workflow** and keep the branch on `main`. It checks the version and changelog, runs the full CI, then creates the tag and the GitHub release with that version's changelog section as notes. It refuses a version that already exists or is not newer than every existing one, and it never moves a tag.
+6. Publish to npm with `npm publish`. The Release workflow does not do this.

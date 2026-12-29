@@ -1,0 +1,58 @@
+name: Release
+
+# Started by hand: Actions > Release > Run workflow.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One release at a time. A second click waits, then finds the version taken.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check Version and Changelog
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/release.mjs "$RUNNER_TEMP/notes.md"
+
+  verify:
+    name: Full CI
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Create Tag and GitHub Release
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # The only job that can write. It runs no installed dependencies.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check again, in case a tag appeared during the tests
+        id: plan
+        run: node scripts/release.mjs "$RUNNER_TEMP/notes.md"
+      - name: Create the tag and release on the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          PRERELEASE: ${{ steps.plan.outputs.prerelease }}
+        run: >
+          gh release create "$TAG"
+          --target "$GITHUB_SHA"
+          --title "TabCron $TAG"
+          --notes-file "$RUNNER_TEMP/notes.md"
+          --prerelease="$PRERELEASE"

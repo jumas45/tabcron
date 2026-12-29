@@ -70,6 +70,8 @@ Every behavior, security, performance, or compatibility claim in the docs needs 
 | A job can be started again as soon as its stopped or timed-out run is over | ADR 0014 | `tests/review-gemini-3.test.ts` "B1a", "B1b", "B1c" |
 | The live demo's health check finds missed, repeated, overlapping, dropped and stuck runs | CHANGELOG, use case 02 | `tests/live-demo.test.ts` "finds a missed run", "completed twice", "two runs at the same time", "nobody picked up", "stuck as running" |
 | The live demo survives closed tabs and network loss | CHANGELOG, use case 02 | `e2e/live-demo.spec.ts` "keeps running healthily while tabs close and the network drops" |
+| The Release workflow refuses existing or older versions, undated or empty notes, and branches other than `main` | BUILD | `tests/release.test.ts` "release checks"; `tests/release-workflow.test.mjs` "release script" |
+| The Release workflow publishes only after the full CI passes | BUILD | `tests/release-workflow.test.mjs` "release workflow" |
 | No known vulnerabilities in dependencies | README badge | `.github/workflows/ci.yml` "npm audit" |
 
 Minimum browser versions in the README come from published support tables. No test covers them.
