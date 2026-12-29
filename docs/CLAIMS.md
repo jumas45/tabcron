@@ -13,8 +13,7 @@ Every behavior, security, performance, or compatibility claim in the docs needs 
 | Jobs orphaned under a running leader are recovered | CHANGELOG (`G18`), README | `tests/review-round2.test.ts` G18 |
 | Namespaces sharing one storage keep separate jobs, checkpoints and history | CHANGELOG (`G07`, `G08`), README `namespace` | `tests/review-round2.test.ts` G07, G08, "removing a job in one namespace" |
 | Every namespace has its own default database | CHANGELOG (`G09`), README `storage` | `tests/review-round2.test.ts` G09 |
-| v1 jobs, checkpoints and history survive the upgrade | CHANGELOG (`G10`) | `tests/review-round2.test.ts` G10, "upgrades a version", "adopts a v1 job"; `e2e/multi-tab-failover.spec.ts` "upgrades a v1 database" |
-| v1 passphrase data still decrypts, and a first typo is recoverable | CHANGELOG (`G11`, `G12`) | `tests/review-round2.test.ts` G11, G12 |
+| Databases from earlier versions are replaced | CHANGELOG | `tests/review-round2.test.ts` "replaces a database left by an earlier development version" |
 | `stop()` cancels runs that are still starting | CHANGELOG (`G19`) | `tests/review-round2.test.ts` G19 |
 | Timing changed mid-run is kept | CHANGELOG (`G21`) | `tests/review-round2.test.ts` G21 |
 | A passphrase or supplied key never moves to disk unasked | CHANGELOG (`G13`), README Security Model | `tests/review-round2.test.ts` G13, "does not move a caller-supplied key to disk" |
