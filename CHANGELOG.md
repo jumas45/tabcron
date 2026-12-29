@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Updated `AGENTS.md` with mandatory full verification commands, pre-code invariants, 10-point failure checklist, `docs/CLAIMS.md` proof rules, independent review policy, and Definition of Done report template.
+
 ## [2.0.0] - 2026-12-28
 
 ### Breaking Changes
