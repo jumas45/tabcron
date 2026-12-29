@@ -57,6 +57,7 @@ describe('SchedulerEngine', () => {
     // Advance past nextRunAt
     currentTime += 10_000;
     await engine.tick();
+    await engine.waitForIdle();
 
     expect(received).toEqual([{ jobId: 'ping-1', payload: { url: '/health' } }]);
     const runs = await engine.getRuns('ping-1');
@@ -84,6 +85,7 @@ describe('SchedulerEngine', () => {
 
     currentTime += 1_000;
     await engine.tick();
+    await engine.waitForIdle();
 
     expect(decryptedPayload).toEqual({ apiKey: 'sk-live-secret' });
   });
@@ -108,6 +110,7 @@ describe('SchedulerEngine', () => {
 
     currentTime += 1_000;
     await engine.tick();
+    await engine.waitForIdle();
 
     const storedCp = await storage.getCheckpoint('agent-1');
     expect(storedCp?.encrypted).toBe(true);
@@ -115,6 +118,7 @@ describe('SchedulerEngine', () => {
 
     currentTime += 1_000;
     await engine.tick();
+    await engine.waitForIdle();
 
     expect(seenSteps).toEqual([1, 2]);
   });
@@ -142,6 +146,7 @@ describe('SchedulerEngine', () => {
 
     currentTime += 1_000;
     await engine.tick();
+    await engine.waitForIdle();
 
     expect(abortedObserved).toBe(true);
     const runs = await engine.getRuns('timeout-1');
@@ -169,6 +174,7 @@ describe('SchedulerEngine', () => {
     // Attempt 1 (initial failure -> retry 1 in 1000ms)
     currentTime += 60_000;
     await engine.tick();
+    await engine.waitForIdle();
     let job = await storage.getJob('flaky-1');
     expect(attempts).toBe(1);
     expect(job?.status).toBe('active');
@@ -177,6 +183,7 @@ describe('SchedulerEngine', () => {
     // Attempt 2 (retry 1 failure -> retry 2 in 2000ms)
     currentTime += 1_000;
     await engine.tick();
+    await engine.waitForIdle();
     job = await storage.getJob('flaky-1');
     expect(attempts).toBe(2);
     expect(job?.status).toBe('active');
@@ -185,6 +192,7 @@ describe('SchedulerEngine', () => {
     // Attempt 3 (retry 2 failure -> exhausted -> status failed)
     currentTime += 2_000;
     await engine.tick();
+    await engine.waitForIdle();
     job = await storage.getJob('flaky-1');
     expect(attempts).toBe(3);
     expect(job?.status).toBe('failed');
@@ -215,6 +223,7 @@ describe('SchedulerEngine', () => {
 
     currentTime += 1_000;
     await engine.tick();
+    await engine.waitForIdle();
     expect(handler).not.toHaveBeenCalled();
 
     releaseLock();
@@ -228,6 +237,7 @@ describe('SchedulerEngine', () => {
     // Simulate a job left stuck in `running` after a leader tab crashed
     await storage.putJob({
       id: 'orphan-1',
+      namespace,
       name: 'Orphaned',
       handler: 'noop',
       schedule: { type: 'interval', ms: 5_000 },
@@ -266,6 +276,7 @@ describe('SchedulerEngine', () => {
     await engine.pauseJob('life-1');
     currentTime += 5_000;
     await engine.tick();
+    await engine.waitForIdle();
     expect(calls).toHaveLength(0);
 
     // Manual trigger works even when paused
@@ -306,6 +317,7 @@ describe('SchedulerEngine', () => {
     for (let i = 0; i < 3; i++) {
       currentTime += 1_000;
       await bcEngine.tick();
+      await bcEngine.waitForIdle();
     }
 
     await new Promise((r) => setTimeout(r, 20));

@@ -38,21 +38,35 @@ type EventListener = (event: TabCronEvent) => void;
 interface PendingRpc {
   resolve: (value: any) => void;
   reject: (error: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+function eventDedupKey(ev: TabCronEvent): string {
+  const parts: string[] = [ev.type, String(ev.timestamp)];
+  if ('jobId' in ev) parts.push(ev.jobId);
+  if ('runId' in ev) parts.push(ev.runId);
+  if ('keyId' in ev) parts.push(ev.keyId);
+  if ('status' in ev) parts.push(ev.status);
+  return parts.join('|');
 }
 
 export class TabCronClient {
+  private readonly namespace: string;
   private readonly worker?: MessagePortLike;
   private readonly engine?: SchedulerEngine;
   private readonly rpcTimeoutMs: number;
   private readonly logger?: TabCronClientOptions['logger'];
   private readonly listeners = new Set<EventListener>();
   private readonly pending = new Map<number, PendingRpc>();
+  private readonly seenEvents = new Set<string>();
+  private readonly seenEventOrder: string[] = [];
   private nextRequestId = 1;
   private readonly onWorkerMessage?: (event: MessageEvent) => void;
   private unsubscribeDirectEvents?: () => void;
+  private broadcastChannel: BroadcastChannel | null = null;
 
   constructor(options: TabCronClientOptions = {}) {
+    this.namespace = options.namespace ?? 'default';
     this.rpcTimeoutMs = options.rpcTimeoutMs ?? 30_000;
     this.logger = options.logger;
 
@@ -65,7 +79,9 @@ export class TabCronClient {
         if (msg.kind === 'response') {
           const entry = this.pending.get(msg.id);
           if (!entry) return;
-          clearTimeout(entry.timer);
+          if (entry.timer !== undefined) {
+            clearTimeout(entry.timer);
+          }
           this.pending.delete(msg.id);
           if (msg.ok) {
             entry.resolve(msg.result);
@@ -76,15 +92,29 @@ export class TabCronClient {
         }
 
         if (msg.kind === 'event') {
-          this.dispatchEvent(msg.event);
+          this.dispatchEvent(msg.event, true);
         }
       };
       this.worker.addEventListener('message', this.onWorkerMessage);
     } else {
       this.engine = new SchedulerEngine(options);
       this.unsubscribeDirectEvents = this.engine.onEvent((event) => {
-        this.dispatchEvent(event);
+        this.dispatchEvent(event, true);
       });
+    }
+
+    // Mirror cross-tab lifecycle events into subscribe() so standby tabs receive leader events automatically.
+    if (typeof BroadcastChannel !== 'undefined') {
+      this.broadcastChannel = new BroadcastChannel(`tabcron:events:${this.namespace}`);
+      this.broadcastChannel.onmessage = (msg) => {
+        const ev = msg.data as TabCronEvent | undefined;
+        if (!ev || typeof ev.type !== 'string') return;
+        // Keep leader:acquired / leader:lost authoritative to this tab's own worker/engine.
+        if (ev.type === 'leader:acquired' || ev.type === 'leader:lost') {
+          return;
+        }
+        this.dispatchEvent(ev, false);
+      };
     }
   }
 
@@ -186,6 +216,11 @@ export class TabCronClient {
   }
 
   public async dispose(): Promise<void> {
+    if (this.broadcastChannel) {
+      this.broadcastChannel.close();
+      this.broadcastChannel = null;
+    }
+
     if (this.worker) {
       try {
         await this.rpc('stop', undefined);
@@ -196,7 +231,9 @@ export class TabCronClient {
           this.worker.removeEventListener('message', this.onWorkerMessage);
         }
         for (const entry of this.pending.values()) {
-          clearTimeout(entry.timer);
+          if (entry.timer !== undefined) {
+            clearTimeout(entry.timer);
+          }
           entry.reject(new Error('TabCronClient disposed before RPC completed.'));
         }
         this.pending.clear();
@@ -242,7 +279,8 @@ export class TabCronClient {
 
   public triggerJob(jobId: string): Promise<void> {
     if (this.worker) {
-      return this.rpc('triggerJob', { jobId });
+      // Manual job runs are bounded by the job's own `timeoutMs`, not the short control-plane RPC timeout.
+      return this.rpc('triggerJob', { jobId }, { timeoutMs: 0 });
     }
     return this.engine!.triggerJob(jobId);
   }
@@ -296,21 +334,41 @@ export class TabCronClient {
 
   private rpc<M extends WorkerRpcMethod>(
     method: M,
-    params: WorkerRpcMethodMap[M]['params']
+    params: WorkerRpcMethodMap[M]['params'],
+    options?: { timeoutMs?: number }
   ): Promise<WorkerRpcMethodMap[M]['result']> {
     const id = this.nextRequestId++;
+    const timeoutMs = options?.timeoutMs ?? this.rpcTimeoutMs;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`TabCronClient: Worker RPC "${method}" timed out after ${this.rpcTimeoutMs}ms.`));
-      }, this.rpcTimeoutMs);
+      const entry: PendingRpc = { resolve, reject };
+      if (timeoutMs > 0) {
+        entry.timer = setTimeout(() => {
+          this.pending.delete(id);
+          reject(
+            new Error(`TabCronClient: Worker RPC "${method}" timed out after ${timeoutMs}ms.`)
+          );
+        }, timeoutMs);
+      }
 
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, entry);
       this.worker!.postMessage({ kind: 'request', id, method, params });
     });
   }
 
-  private dispatchEvent(event: TabCronEvent): void {
+  private dispatchEvent(event: TabCronEvent, isLocal: boolean): void {
+    const key = eventDedupKey(event);
+    if (!isLocal && this.seenEvents.has(key)) {
+      return;
+    }
+    if (!this.seenEvents.has(key)) {
+      this.seenEvents.add(key);
+      this.seenEventOrder.push(key);
+      if (this.seenEventOrder.length > 250) {
+        const oldest = this.seenEventOrder.shift()!;
+        this.seenEvents.delete(oldest);
+      }
+    }
+
     for (const listener of this.listeners) {
       try {
         listener(event);

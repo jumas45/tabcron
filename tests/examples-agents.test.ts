@@ -157,11 +157,13 @@ describe('Agentic AI example handlers (Portal Copilot, Research Agent, Complianc
     // Stage 1: plan succeeds
     currentTime += 1_000;
     await engine.tick();
+    await engine.waitForIdle();
     expect(state.checkpoint?.completedStages).toEqual(['plan']);
 
     // Stage 2 attempt 1: fetch_sources throws 429 and schedules retry in 500ms
     currentTime += 1_000;
     await engine.tick();
+    await engine.waitForIdle();
     const runsAfterFail = await engine.getRuns('research-retry');
     expect(runsAfterFail[0]?.status).toBe('error');
     expect(runsAfterFail[0]?.error).toMatch(/429/i);
@@ -170,6 +172,7 @@ describe('Agentic AI example handlers (Portal Copilot, Research Agent, Complianc
     // Stage 2 attempt 2 (retry): succeeds and preserves stage 1 checkpoint
     currentTime += 500;
     await engine.tick();
+    await engine.waitForIdle();
     expect(state.checkpoint?.completedStages).toEqual(['plan', 'fetch_sources']);
   });
 

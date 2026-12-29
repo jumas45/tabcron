@@ -7,7 +7,19 @@ import type {
 } from '../types';
 
 export const DEFAULT_DB_NAME = 'tabcron_db_v1';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
+
+/**
+ * Computes an isolated default IndexedDB database name for a given namespace.
+ * Preserves `DEFAULT_DB_NAME` for the `"default"` namespace for backward compatibility.
+ */
+export function defaultDbNameForNamespace(namespace = 'default'): string {
+  if (!namespace || namespace === 'default') {
+    return DEFAULT_DB_NAME;
+  }
+  const safe = namespace.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `tabcron_db_${safe}_v4`;
+}
 
 interface TabCronDBSchema extends DBSchema {
   jobs: {
@@ -16,6 +28,7 @@ interface TabCronDBSchema extends DBSchema {
     indexes: {
       nextRunAt: number;
       status: JobStatus;
+      namespace: string;
     };
   };
   runs: {
@@ -65,6 +78,12 @@ export class TabCronStorage {
             const jobStore = db.createObjectStore('jobs', { keyPath: 'id' });
             jobStore.createIndex('nextRunAt', 'nextRunAt');
             jobStore.createIndex('status', 'status');
+            jobStore.createIndex('namespace', 'namespace');
+          } else {
+            const jobStore = tx.objectStore('jobs');
+            if (!jobStore.indexNames.contains('namespace')) {
+              jobStore.createIndex('namespace', 'namespace');
+            }
           }
           if (!db.objectStoreNames.contains('runs')) {
             const runStore = db.createObjectStore('runs', { keyPath: 'runId' });
@@ -115,17 +134,25 @@ export class TabCronStorage {
     return db.get('jobs', id);
   }
 
-  public async getAllJobs(): Promise<StoredJobRecord[]> {
+  public async getAllJobs(namespace?: string): Promise<StoredJobRecord[]> {
     const db = await this.getDb();
-    return db.getAll('jobs');
+    const all = await db.getAll('jobs');
+    if (namespace === undefined) {
+      return all;
+    }
+    return all.filter((job) => (job.namespace ?? 'default') === namespace);
   }
 
-  public async getJobsByStatus(status: JobStatus): Promise<StoredJobRecord[]> {
+  public async getJobsByStatus(status: JobStatus, namespace?: string): Promise<StoredJobRecord[]> {
     const db = await this.getDb();
-    return db.getAllFromIndex('jobs', 'status', status);
+    const matched = await db.getAllFromIndex('jobs', 'status', status);
+    if (namespace === undefined) {
+      return matched;
+    }
+    return matched.filter((job) => (job.namespace ?? 'default') === namespace);
   }
 
-  public async getDueJobs(now: number): Promise<StoredJobRecord[]> {
+  public async getDueJobs(now: number, namespace?: string): Promise<StoredJobRecord[]> {
     const db = await this.getDb();
     const candidates = await db.getAllFromIndex(
       'jobs',
@@ -133,7 +160,11 @@ export class TabCronStorage {
       IDBKeyRange.upperBound(now)
     );
     return candidates
-      .filter((job) => job.status === 'active')
+      .filter(
+        (job) =>
+          job.status === 'active' &&
+          (namespace === undefined || (job.namespace ?? 'default') === namespace)
+      )
       .sort((a, b) => a.nextRunAt - b.nextRunAt);
   }
 

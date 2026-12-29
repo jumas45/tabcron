@@ -6,6 +6,10 @@ import type {
   WorkerRpcRequest,
 } from './protocol';
 
+export { TabCronStorage, DEFAULT_DB_NAME, defaultDbNameForNamespace } from '../storage/db';
+export { TabCronCrypto, DEFAULT_PBKDF2_ITERATIONS, isEncryptedBlob } from '../core/crypto';
+export type { SchedulerEngineOptions } from '../core/scheduler';
+
 export interface SchedulerWorkerHost {
   readonly engine: SchedulerEngine;
   registerHandler<TPayload = unknown, TState = unknown>(

@@ -41,7 +41,7 @@ flowchart LR
   W1 -->|"Exclusive Lock\ntabcron:leader:<ns>"| WL["Web Locks API\n+ Per-Job & Key-Init Locks"]
   W2 -.->|"Queued for Instant Failover"| WL
 
-  W1 <-->|"jobs · runs · checkpoints · keys · meta\n(AES-256-GCM native binary blobs)"| IDB["IndexedDB (v3)"]
+  W1 <-->|"jobs · runs · checkpoints · keys · meta\n(AES-256-GCM native binary blobs)"| IDB["IndexedDB (v4 · Namespaced)"]
   W1 -->|"Live TabCronEvents"| BC["BroadcastChannel\ntabcron:events:<ns>"]
   BC --> C1
   BC --> C2
@@ -50,22 +50,26 @@ flowchart LR
 ### Core Capabilities
 
 - **Cross-tab leader election & instant failover:** Uses `navigator.locks` (`tabcron:leader:<namespace>`) so exactly one tab runs the scheduler tick loop. If the leader tab closes or crashes, the browser immediately promotes the next waiting tab.
-- **Namespaced per-job locking & bounded concurrency:** Dispatches due jobs concurrently up to `maxConcurrentJobs` while guarding each job with a non-blocking exclusive lock (`tabcron:job:<namespace>:<jobId>`).
-- **Dedicated Web Worker isolation:** Keeps cron evaluation, encryption, retries, and agent loops completely off the main UI thread via typed `postMessage` RPC.
-- **Wall-clock scheduling & misfire policies:** Powered by [`cron-schedule`](https://www.npmjs.com/package/cron-schedule) (with IANA timezone and DST support) plus fixed intervals. Handles background tab throttling with configurable `skip`, `run_once`, or bounded `catch_up` policies.
-- **Crash-safe persistence & recovery sweeps:** Persists `jobs`, `runs`, `checkpoints`, `keys`, and `meta` in IndexedDB v3 via [`idb`](https://www.npmjs.com/package/idb) (compound `[jobId, startedAt]` cursor index, atomic cascade deletion, TTL/count run pruning, and automatic `QuotaExceededError` recovery). On leader promotion, orphaned `running` jobs with no held lock are automatically recovered.
-- **Resumable encrypted agent loops with key rotation:** Exposes `ctx.getCheckpoint()`, `ctx.saveCheckpoint()`, and `ctx.clearCheckpoint()` encrypted at rest with **AES-256-GCM** (versioned `keyId`, fresh 12-byte random IV per write, native binary storage, zero-downtime `rotateKey()`, and in-worker PBKDF2 `unlockWithPassphrase()`).
-- **Enterprise resilience & observability:** Enforces `AbortController` + `Promise.race` timeout preemption, capped jittered exponential backoff, injectable structured logging (`TabCronLogger`), dead-letter callbacks (`onDeadLetter` / `job:dead_letter`), and sleeping-tab wake-drift telemetry (`scheduler:woke`).
+- **Non-blocking per-job dispatch & fenced locking:** Dispatches due jobs independently up to `maxConcurrentJobs` without slow jobs stalling faster ticks, guards execution with `tabcron:job:<namespace>:<jobId>` (held until timed-out handlers actually settle), and fences status/checkpoint writes by active `runId` under `tabcron:jobstate:<namespace>:<jobId>`.
+- **Dedicated Web Worker isolation:** Keeps cron evaluation, encryption, retries, and agent loops completely off the main UI thread via typed `postMessage` RPC, with automatic standby-tab event mirroring in `TabCronClient.subscribe()`.
+- **Wall-clock scheduling & misfire policies:** Powered by [`cron-schedule`](https://www.npmjs.com/package/cron-schedule) (with IANA timezone and DST support) plus fixed intervals. Handles background tab throttling with configurable `skip`, `run_once`, or bounded `catch_up` policies, and preserves live status/timing on reload-safe `addJob()`.
+- **Crash-safe namespaced persistence & recovery sweeps:** Persists `jobs`, `runs`, `checkpoints`, `keys`, and `meta` in IndexedDB v4 via [`idb`](https://www.npmjs.com/package/idb) with per-namespace isolation, compound `[jobId, startedAt]` cursor index, atomic cascade deletion, TTL/count run pruning, and automatic `QuotaExceededError` recovery across jobs, runs, and checkpoints. On leader promotion, orphaned `running` jobs are recovered (preserving paused manual runs and bounding crash loops via `maxRetries`).
+- **Verified encrypted agent loops with key rotation:** Exposes `ctx.getCheckpoint()`, `ctx.saveCheckpoint()`, and `ctx.clearCheckpoint()` encrypted at rest with **AES-256-GCM** (versioned `keyId`, fresh 12-byte random IV per write, native binary storage, cross-tab `rotateKey()`, and verified OWASP 600,000-iteration PBKDF2 `unlockWithPassphrase()` with locked-vault deferral and zero fallback to on-disk keys).
+- **Enterprise resilience & observability:** Enforces `AbortController` + `Promise.race` timeout preemption (with safe chunked timers beyond 24.8 days), capped jittered exponential backoff, injectable structured logging (`TabCronLogger`), dead-letter callbacks (`onDeadLetter` / `job:dead_letter`), and accurate sleeping-tab wake-drift telemetry (`scheduler:woke`).
 
 ---
 
 ## Installation
 
+Install directly from GitHub (`prepare` builds `dist/` automatically):
+
 ```bash
-npm install tabcron
+npm install github:jumas45/tabcron
 ```
 
-> **Peer / Runtime requirements:** Modern browsers supporting Web Locks API, Web Workers, IndexedDB, BroadcastChannel, and Web Crypto API (`Chrome 69+`, `Edge 79+`, `Firefox 96+`, `Safari 15.4+`).
+*(Once published to the npm registry: `npm install tabcron`.)*
+
+> **Browser requirements:** Module Web Workers (`new Worker(..., { type: 'module' })`) + Web Locks + IndexedDB + BroadcastChannel + Web Crypto require **`Chrome 80+`, `Edge 80+`, `Firefox 114+`, `Safari 15.4+`** (classic worker bundles support `Chrome 69+`, `Edge 79+`, `Firefox 96+`, `Safari 15.4+`).
 
 ---
 
@@ -230,7 +234,7 @@ if (quota && quota.usageRatio > 0.8) {
 | **Concurrency & Isolation** | Bounded `maxConcurrentJobs` pool; missing-handler errors isolated per job; stale-write checks prevent pausing/deleting races and job resurrection. |
 | **Zero-Downtime Crypto** | Versioned `EncryptedBlob.keyId`, atomic `tabcron:keyinit:<ns>` lock, in-worker PBKDF2 unlock (`unlockWithPassphrase`), and `rotateKey()`. |
 | **Backpressure & Resilience** | `Promise.race` timeout preemption, jittered capped backoff, dead-letter callbacks (`onDeadLetter`), and `QuotaExceededError` self-healing. |
-| **Supply Chain & QA** | 2 minimal runtime deps (`cron-schedule`, `idb`), **0 `npm audit` CVEs**, 78 Vitest unit/integration tests, and 30 cross-browser Playwright E2E tests (Chromium, Firefox, WebKit) gated in GitHub Actions CI. |
+| **Supply Chain & QA** | 2 minimal runtime deps (`cron-schedule`, `idb`), **0 `npm audit` CVEs**, 105 Vitest unit/integration tests, and 30 cross-browser Playwright E2E tests (Chromium, Firefox, WebKit) gated in GitHub Actions CI. |
 
 ---
 
@@ -294,7 +298,7 @@ npm run examples:dev
 - **Zero-downtime key rotation:** Calling `client.rotateKey()` switches all new writes to a fresh `keyId` while decryption resolves historical keys by `blob.keyId ?? 'default'`.
 - **Native binary storage:** Encrypted payloads and checkpoints are stored directly in IndexedDB as `{ alg: 'AES-GCM', keyId, iv: Uint8Array, ciphertext: ArrayBuffer }` via structured clone—avoiding Base64 size inflation and `String.fromCharCode` stack limits on large agent checkpoints.
 - **Key management options:**
-  - *In-worker passphrase / SSO-derived key (recommended for high-sensitivity data):* Call `await client.unlockWithPassphrase(ssoSecret, { keyId: 'sso-2026-q4' })`. The non-extractable `CryptoKey` is derived via PBKDF2-SHA256 (310,000 iterations) strictly inside Web Worker memory; only the random 16-byte salt is stored in IndexedDB `meta`.
+  - *In-worker passphrase / SSO-derived key (recommended for high-sensitivity data):* Call `await client.unlockWithPassphrase(ssoSecret, { keyId: 'sso-2026-q4' })`. The non-extractable `CryptoKey` is derived via PBKDF2-SHA256 (600,000 iterations per OWASP guidance) strictly inside Web Worker memory and verified against an AES-GCM verifier stored in `meta`; wrong passphrases reject immediately, due encrypted jobs defer cleanly until unlock, and reloads never fall back to on-disk IndexedDB keys.
   - *Auto-generated IndexedDB key (zero-friction default):* Automatically generates a **non-extractable** `CryptoKey` under an exclusive Web Lock (`tabcron:keyinit:<namespace>`) and stores the key handle in IndexedDB. Raw key bytes cannot be exported by JavaScript; however, like any browser storage, an active same-origin XSS attacker could invoke `crypto.subtle.decrypt` using the handle.
 
 ---
@@ -303,11 +307,11 @@ npm run examples:dev
 
 Verified continuously in CI with real multi-tab Playwright E2E tests across **Chromium**, **Firefox**, and **WebKit**:
 
-| Browser | Minimum Version | Web Locks | Web Workers | IndexedDB | Web Crypto | E2E Verified |
+| Browser | Minimum Version (Module Workers) | Web Locks | Module Workers | IndexedDB | Web Crypto | E2E Verified |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| Chrome / Chromium | 69+ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Microsoft Edge | 79+ | ✅ | ✅ | ✅ | ✅ | ✅ (Chromium) |
-| Firefox | 96+ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Chrome / Chromium | 80+ (69+ classic) | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Microsoft Edge | 80+ (79+ classic) | ✅ | ✅ | ✅ | ✅ | ✅ (Chromium) |
+| Firefox | 114+ (96+ classic) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Safari / WebKit | 15.4+ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 ### Enterprise MDM / Tab-Discarding Policy Guidance
@@ -365,7 +369,7 @@ npm run build
 - [docs/use-cases/README.md](./docs/use-cases/README.md) — Detailed Agentic AI use-case architecture guides (`01`–`03`)
 - [AGENTS.md](./AGENTS.md) — Mandatory red-green-refactor TDD workflow and documentation rules
 - [docs/BUILD.md](./docs/BUILD.md) — Build, test, demo, examples studio, and release guide
-- [docs/adr/README.md](./docs/adr/README.md) — Architecture Decision Records (`0001`–`0008`)
+- [docs/adr/README.md](./docs/adr/README.md) — Architecture Decision Records (`0001`–`0009`)
 - [CHANGELOG.md](./CHANGELOG.md) — Keep a Changelog release history
 
 ## License

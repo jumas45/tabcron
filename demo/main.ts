@@ -452,7 +452,7 @@ async function main(): Promise<void> {
     }
   }
 
-  // Subscribe to local worker events (authoritative for this tab's leadership state)
+  // Subscribe to local worker and cross-tab BroadcastChannel events via TabCronClient
   client.subscribe((ev) => {
     if (ev.type === 'leader:acquired') {
       updateLeaderUI(true);
@@ -462,15 +462,6 @@ async function main(): Promise<void> {
     appendEventLog(ev);
     void refreshDashboard();
   });
-
-  // Subscribe to BroadcastChannel so Standby tabs mirror live events from the Leader tab
-  const bc = new BroadcastChannel(`tabcron:events:${namespace}`);
-  bc.onmessage = (msg) => {
-    const ev = msg.data as TabCronEvent;
-    if (!ev || typeof ev.type !== 'string') return;
-    appendEventLog(ev);
-    void refreshDashboard();
-  };
 
   // UI handlers
   selectScheduleType.addEventListener('change', () => {

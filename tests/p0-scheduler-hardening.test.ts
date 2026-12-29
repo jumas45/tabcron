@@ -105,6 +105,7 @@ describe('P0 hardening: SchedulerEngine concurrency, isolation, locks & resilien
 
     currentTime += 1_000;
     await expect(engine.tick()).resolves.toBeUndefined();
+    await engine.waitForIdle();
 
     expect(healthyRan).toBe(true);
     expect((await storage.getJob('a-missing'))?.status).toBe('failed');
@@ -380,6 +381,7 @@ describe('P0 hardening: SchedulerEngine concurrency, isolation, locks & resilien
 
     currentTime += 1_000;
     await engine.tick();
+    await engine.waitForIdle();
 
     const runs = await engine.getRuns('hung-1');
     expect(runs[0]?.status).toBe('timeout');
@@ -415,11 +417,13 @@ describe('P0 hardening: SchedulerEngine concurrency, isolation, locks & resilien
     // Attempt 1 -> base 2000, capped 2000, +20% jitter (random=1 -> +0.2) => 2400ms
     currentTime += 60_000;
     await engine.tick();
+    await engine.waitForIdle();
     expect((await storage.getJob('cap-1'))?.nextRunAt).toBe(currentTime + 2_400);
 
     // Attempt 2 -> base 4000, capped at 2500, +20% jitter => 3000ms
     currentTime += 2_400;
     await engine.tick();
+    await engine.waitForIdle();
     expect((await storage.getJob('cap-1'))?.nextRunAt).toBe(currentTime + 3_000);
 
     await engine.dispose();

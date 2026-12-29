@@ -175,4 +175,10 @@ describe('Worker RPC & TabCronClient', () => {
     ).toBe(false);
     expect(await TabCronClient.requestPersistentStorage(undefined)).toBe(false);
   });
+
+  it('re-exports TabCronStorage and OWASP 600k PBKDF2 default from the tabcron/worker entry point', async () => {
+    const workerEntry = await import('../src/worker/scheduler-worker');
+    expect(workerEntry.TabCronStorage).toBe(TabCronStorage);
+    expect(workerEntry.DEFAULT_PBKDF2_ITERATIONS).toBe(600_000);
+  });
 });

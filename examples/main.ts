@@ -409,7 +409,7 @@ async function main(): Promise<void> {
     }
   };
 
-  // Subscribe to local worker TabCron events
+  // Subscribe to local worker and cross-tab BroadcastChannel events via TabCronClient
   client.subscribe((ev) => {
     if (ev.type === 'leader:acquired') {
       updateLeaderUI(true);
@@ -424,14 +424,6 @@ async function main(): Promise<void> {
     }
     void refreshStorageEstimate();
   });
-
-  // Subscribe to cross-tab BroadcastChannel events so Standby tabs mirror live updates
-  const eventsBc = new BroadcastChannel(`tabcron:events:${namespace}`);
-  eventsBc.onmessage = (msg) => {
-    const ev = msg.data as TabCronEvent;
-    if (!ev || typeof ev.type !== 'string') return;
-    appendEventLog(ev);
-  };
 
   // Topbar actions
   btnOpenPeer.addEventListener('click', () => {

@@ -8,14 +8,14 @@ export { SchedulerEngine } from './core/scheduler';
 export type { SchedulerEngineOptions } from './core/scheduler';
 export { LeaderElection } from './core/leader-election';
 export type { LockManagerLike } from './core/leader-election';
-export { TabCronCrypto, isEncryptedBlob } from './core/crypto';
+export { TabCronCrypto, DEFAULT_PBKDF2_ITERATIONS, isEncryptedBlob } from './core/crypto';
 export {
   computeNextRunAt,
   evaluateDueSchedule,
   validateSchedule,
 } from './core/schedule';
 export type { DueScheduleEvaluation, MisfireOptions } from './core/schedule';
-export { TabCronStorage, DEFAULT_DB_NAME } from './storage/db';
+export { TabCronStorage, DEFAULT_DB_NAME, defaultDbNameForNamespace } from './storage/db';
 export type { PruneRunsOptions } from './storage/db';
 export { createSchedulerWorkerHost } from './worker/scheduler-worker';
 export type { SchedulerWorkerHost } from './worker/scheduler-worker';

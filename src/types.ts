@@ -15,7 +15,7 @@ export interface EncryptedBlob {
 export interface UnlockPassphraseOptions {
   /** Logical key identifier stored in EncryptedBlob.keyId. Defaults to "passphrase". */
   keyId?: string;
-  /** PBKDF2 iteration count. Defaults to 310000. */
+  /** PBKDF2 iteration count. Defaults to 600000 (OWASP PBKDF2-HMAC-SHA256 recommendation). */
   iterations?: number;
   /** Whether to make this key the active encryption key for new writes. Defaults to true. */
   makeActive?: boolean;
@@ -26,12 +26,14 @@ export interface RotateKeyOptions {
   newKeyId?: string;
   /** Optional passphrase/SSO secret to derive the rotated key in memory instead of persisting in IndexedDB. */
   passphrase?: string;
-  /** PBKDF2 iteration count when `passphrase` is provided. Defaults to 310000. */
+  /** PBKDF2 iteration count when `passphrase` is provided. Defaults to 600000. */
   iterations?: number;
 }
 
 export interface JobDefinition<TPayload = unknown> {
   id: string;
+  /** Isolation namespace that owns this job. Defaults to "default". */
+  namespace?: string;
   name: string;
   handler: string;
   schedule: JobSchedule;
@@ -45,6 +47,10 @@ export interface JobDefinition<TPayload = unknown> {
   nextRunAt: number;
   lastRunAt?: number;
   consecutiveFailures?: number;
+  /** Currently executing runId, used to fence stale/timed-out checkpoint and status writes. */
+  activeRunId?: string;
+  /** Status prior to entering "running", used to restore paused/failed jobs on recovery or clean stop. */
+  previousStatus?: JobStatus;
   status: JobStatus;
   createdAt: number;
   updatedAt: number;
@@ -71,6 +77,12 @@ export interface JobInput<TPayload = unknown> {
   encryptCheckpoints?: boolean;
   payload?: TPayload;
   status?: Extract<JobStatus, 'active' | 'paused'>;
+  /**
+   * When false (default), calling `addJob()` for an existing job ID preserves its live `status`,
+   * `nextRunAt` (if schedule is unchanged), `lastRunAt`, and `consecutiveFailures` across page reloads.
+   * Set `overwrite: true` to force-reset schedule timing and status.
+   */
+  overwrite?: boolean;
 }
 
 export interface JobContext<TPayload = unknown, TState = unknown> {

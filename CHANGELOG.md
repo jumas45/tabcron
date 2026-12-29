@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-28
+
+### Breaking Changes
+- **Non-blocking `SchedulerEngine.tick()`:** `tick()` now scans and dispatches due jobs independently into an engine-wide bounded concurrency pool without awaiting slow handlers; call `await engine.waitForIdle()` to drain in-flight jobs in tests or shutdown flows (see ADR `0009`).
+- **Reload-safe `addJob()`:** Calling `addJob()` with an existing `id` in the same namespace now preserves live `status`, unchanged `nextRunAt`, `lastRunAt`, and `consecutiveFailures` across page reloads. Pass `overwrite: true` to explicitly reset them.
+- **IndexedDB v4 Namespace Isolation:** Upgraded IndexedDB schema to v4 (`namespace` index on `jobs`), defaulted non-`"default"` namespaces to isolated DB names (`defaultDbNameForNamespace`), and scoped all queries and recovery sweeps strictly to the engine's namespace.
+
+### Added
+- `SchedulerEngine.waitForIdle()`, `LeaderElection.acquireJobLock()`, `defaultDbNameForNamespace()`, and `DEFAULT_PBKDF2_ITERATIONS` (`600_000` per OWASP PBKDF2-HMAC-SHA256 guidance).
+- Re-exported `TabCronStorage`, `DEFAULT_DB_NAME`, `defaultDbNameForNamespace`, and `TabCronCrypto` from the `tabcron/worker` entry point so README worker snippets compile directly.
+- Automatic deduplicated cross-tab `BroadcastChannel` event forwarding inside `TabCronClient.subscribe()` for standby tabs.
+- `prepare` and `prepublishOnly` scripts in `package.json` for reliable GitHub and npm installs.
+- 26-test adversarial review verification suite (`tests/review-findings.test.ts`, F01–F26) and ADR `0009`.
+
+### Fixed
+- Decoupled per-job dispatch from `tick()` so slow jobs never stall subsequent ticks (`F01`) or cause false `scheduler:woke` drift alerts (`F22`).
+- Fixed `stop()` queued-job cancellation (`F02`), rechecked `nextRunAt <= scheduledAt` under `withJobStateLock` (`F03`), and guarded `stop()` → `start()` election teardown by election instance identity (`F04`).
+- Held per-job Web Locks via `acquireJobLock()` until timed-out zombie handlers settle (`F08`), and fenced `saveCheckpoint()`, `clearCheckpoint()`, and status commits by `activeRunId` (`F09`, `F10`).
+- Exempted clean `stop()` / leader-loss aborts from failure counts and dead-lettering (`F11`), halted `catch_up` loops on first failure to honor retry backoff (`F12`), isolated `putRun()` history errors from succeeded job commits (`F13`), bounded repeated crash-recovery loops by `maxRetries` (`F14`), and restored crashed manual triggers of paused jobs back to `paused` (`F15`).
+- Added AES-GCM passphrase verifier checks to reject wrong passphrases (`F16`), deferred locked encrypted jobs without burning retries (`F17`), prevented silent post-reload fallback to on-disk IndexedDB keys (`F18`), and synced cross-tab `rotateKey()` updates to the leader immediately (`F19`).
+- Preserved terminal `failed` status on manual `triggerJob()` to avoid immediate double-runs (`F21`), wrapped `saveCheckpoint()` in `withQuotaRecovery()` (`F23`), made leader promotion resilient to transient storage errors (`F24`), added chunked safe timeouts for `timeoutMs > 2^31-1` (`F25`), and exempted `triggerJob()` from the 30s control-plane `rpcTimeoutMs` (`F26`).
+
 ## [1.0.1] - 2026-12-27
 
 ### Fixed
@@ -52,7 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preempted unresponsive handlers that ignore `AbortSignal` by racing `handler(ctx)` against the timeout via `Promise.race`.
 - Upgraded IndexedDB with a compound `byJobStartedAt` cursor index for bounded newest-first run queries and atomic cascade deletion of runs inside `deleteJob()`.
 
-[Unreleased]: https://github.com/jumas45/tabcron/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/jumas45/tabcron/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/jumas45/tabcron/compare/v1.0.1...v2.0.0
 [1.0.1]: https://github.com/jumas45/tabcron/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/jumas45/tabcron/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/jumas45/tabcron/releases/tag/v0.1.0

@@ -1,6 +1,6 @@
 {
   "name": "tabcron",
-  "version": "1.0.1",
+  "version": "2.0.0",
   "description": "Zero-backend, client-side browser task scheduler and resumable background agent loop library using TypeScript, Web Workers, IndexedDB, Web Locks API, and Web Crypto API (AES-GCM).",
   "license": "MIT",
   "homepage": "https://github.com/jumas45/tabcron#readme",
@@ -53,6 +53,8 @@
   ],
   "scripts": {
     "build": "tsup",
+    "prepare": "npm run build",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",

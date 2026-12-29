@@ -130,6 +130,58 @@ export class LeaderElection {
   }
 
   /**
+   * Acquires a non-blocking exclusive per-job lock scoped to `namespace` and returns
+   * a `release()` handle so callers can hold the lock until an underlying async handler settles.
+   */
+  public static acquireJobLock(
+    jobId: string,
+    lockManager?: LockManagerLike,
+    namespace = 'default'
+  ): Promise<{ acquired: true; release: () => Promise<void> } | { acquired: false }> {
+    const manager = resolveLockManager(lockManager, lockManager !== undefined);
+    if (!manager || typeof manager.request !== 'function') {
+      return Promise.reject(
+        new Error('TabCron: Web Locks API is not supported in this environment.')
+      );
+    }
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const lockDone = manager
+        .request(
+          `tabcron:job:${namespace}:${jobId}`,
+          { mode: 'exclusive', ifAvailable: true },
+          (lock) => {
+            if (!lock) {
+              settled = true;
+              resolve({ acquired: false });
+              return;
+            }
+            return new Promise<void>((releaseLock) => {
+              let released = false;
+              const release = (): Promise<void> => {
+                if (!released) {
+                  released = true;
+                  releaseLock();
+                }
+                return lockDone;
+              };
+              settled = true;
+              resolve({ acquired: true, release });
+            });
+          }
+        )
+        .then(() => undefined)
+        .catch((err) => {
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+        });
+    });
+  }
+
+  /**
    * Acquires a non-blocking exclusive per-job lock scoped to `namespace`.
    * Returns `{ executed: false }` if another tab/worker is already running this job.
    */
@@ -139,24 +191,16 @@ export class LeaderElection {
     lockManager?: LockManagerLike,
     namespace = 'default'
   ): Promise<{ executed: true; value: T } | { executed: false }> {
-    const manager = resolveLockManager(lockManager, lockManager !== undefined);
-    if (!manager || typeof manager.request !== 'function') {
-      throw new Error('TabCron: Web Locks API is not supported in this environment.');
+    const acquired = await LeaderElection.acquireJobLock(jobId, lockManager, namespace);
+    if (!acquired.acquired) {
+      return { executed: false };
     }
-
-    const result = await manager.request(
-      `tabcron:job:${namespace}:${jobId}`,
-      { mode: 'exclusive', ifAvailable: true },
-      async (lock) => {
-        if (!lock) {
-          return { executed: false as const };
-        }
-        const value = await fn();
-        return { executed: true as const, value };
-      }
-    );
-
-    return result;
+    try {
+      const value = await fn();
+      return { executed: true, value };
+    } finally {
+      await acquired.release();
+    }
   }
 
   /**

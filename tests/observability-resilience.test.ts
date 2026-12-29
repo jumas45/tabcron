@@ -88,11 +88,13 @@ describe('Enterprise observability, dead-letter handling & quota resilience', ()
     // Attempt 1 fails -> schedules retry (not dead-lettered yet)
     currentTime += 1_000;
     await engine.tick();
+    await engine.waitForIdle();
     expect(deadLetters).toHaveLength(0);
 
     // Attempt 2 fails -> retries exhausted -> dead-lettered
     currentTime += 500;
     await engine.tick();
+    await engine.waitForIdle();
 
     expect(deadLetters).toHaveLength(1);
     expect(deadLetters[0]).toMatchObject({
@@ -186,6 +188,7 @@ describe('Enterprise observability, dead-letter handling & quota resilience', ()
 
     currentTime += 1_000;
     await engine.tick();
+    await engine.waitForIdle();
 
     expect((await engine.getRuns('q-1')).length).toBe(1);
     expect(events.some((e) => e.type === 'storage:quota_recovered')).toBe(true);

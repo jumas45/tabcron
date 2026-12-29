@@ -3,7 +3,8 @@ import type { EncryptedBlob } from '../types';
 const AES_ALGORITHM = 'AES-GCM';
 const KEY_LENGTH = 256;
 const IV_BYTE_LENGTH = 12; // 96-bit IV recommended for AES-GCM
-const PBKDF2_ITERATIONS = 310_000;
+export const DEFAULT_PBKDF2_ITERATIONS = 600_000;
+const PBKDF2_ITERATIONS = DEFAULT_PBKDF2_ITERATIONS;
 
 export function isEncryptedBlob(value: unknown): value is EncryptedBlob {
   if (typeof value !== 'object' || value === null) {
