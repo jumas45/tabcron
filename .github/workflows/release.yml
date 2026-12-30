@@ -29,12 +29,37 @@ jobs:
     needs: check
     uses: ./.github/workflows/ci.yml
 
-  publish:
-    name: Create Tag and GitHub Release
+  # Builds the npm package before anything is published, with no write access.
+  pack:
+    name: Build npm Package
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # The "prepare" script builds dist/ first.
+      - run: mkdir package-out && npm pack --pack-destination package-out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: package-out/*.tgz
+          if-no-files-found: error
+          # As long as GitHub allows a re-run.
+          retention-days: 30
+
+  publish:
+    name: Create Tag and GitHub Release
+    needs: pack
+    runs-on: ubuntu-latest
     timeout-minutes: 5
-    # The only job that can write. It runs no installed dependencies.
+    outputs:
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+    # The only job that can write to the repository. It runs no installed dependencies.
     permissions:
       contents: write
     steps:
@@ -56,3 +81,47 @@ jobs:
           --title "TabCron $TAG"
           --notes-file "$RUNNER_TEMP/notes.md"
           --prerelease="$PRERELEASE"
+
+  # Signs in through npm trusted publishing, so no npm token is stored.
+  # If this job fails, use "Re-run failed jobs": the tag already exists by then.
+  npm:
+    name: Publish to npm
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      # Actions here are pinned to exact commits, because this job can sign in to npm.
+      # Trusted publishing needs npm 11.5.1 or later, which Node.js 24 includes.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: npm-package
+      - name: Publish the package built above
+        env:
+          PRERELEASE: ${{ needs.publish.outputs.prerelease }}
+        shell: bash
+        run: |
+          case "$PRERELEASE" in
+            true) npm_tag=next ;;
+            false) npm_tag=latest ;;
+            *) echo "::error::Unknown prerelease value."; exit 1 ;;
+          esac
+          files=(./tabcron-*.tgz)
+          if [ "${#files[@]}" -ne 1 ] || [ ! -f "${files[0]}" ]; then
+            echo "::error::Expected exactly one package."; exit 1
+          fi
+          version="${files[0]#./tabcron-}"
+          version="${version%.tgz}"
+          # On a re-run, npm may already have this package.
+          built="sha512-$(openssl dgst -sha512 -binary "${files[0]}" | base64 | tr -d '\n')"
+          published="$(npm view "tabcron@$version" dist.integrity 2>/dev/null || true)"
+          if [ "$published" = "$built" ]; then
+            echo "This exact package is already published."; exit 0
+          elif [ -n "$published" ]; then
+            echo "::error::A different package is already published as $version."; exit 1
+          fi
+          npm publish "${files[0]}" --ignore-scripts --tag "$npm_tag"

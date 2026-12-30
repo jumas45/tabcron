@@ -20,3 +20,4 @@ To add a new ADR, copy [`0000-template.md`](./0000-template.md) to the next numb
 | [0012](./0012-key-precedence-and-verified-documentation.md) | Key Precedence and Verified Documentation | Accepted | 2026-12-29 |
 | [0013](./0013-retry-occurrences-and-collision-free-names.md) | Retry Occurrences and Collision-Free Names | Accepted | 2026-12-29 |
 | [0014](./0014-interrupted-runs-and-serialized-key-changes.md) | Interrupted Runs and Serialized Key Changes | Accepted | 2026-12-29 |
+| [0015](./0015-npm-trusted-publishing.md) | Publish to npm from the Release Workflow with Trusted Publishing | Accepted | 2026-12-30 |

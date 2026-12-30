@@ -117,5 +117,21 @@ It does not cover a computer that really sleeps, or a browser slowing down backg
 2. Verify all significant decisions have Accepted ADRs in `docs/adr/` and are listed in `docs/adr/README.md`.
 3. Move entries under `## [Unreleased]` in `CHANGELOG.md` into a new versioned heading with release date.
 4. Raise the version with `npm version <version> --no-git-tag-version`, which updates `package.json` and `package-lock.json`. Merge this and the changelog into `main` through a PR.
-5. On GitHub, open **Actions > Release > Run workflow** and keep the branch on `main`. It checks the version and changelog, runs the full CI, then creates the tag and the GitHub release with that version's changelog section as notes. It refuses a version that already exists or is not newer than every existing one, and it never moves a tag.
-6. Publish to npm with `npm publish`. The Release workflow does not do this.
+5. On GitHub, open **Actions > Release > Run workflow** and keep the branch on `main`. It checks the version and changelog, runs the full CI, builds the npm package, creates the tag and the GitHub release with that version's changelog section as notes, and publishes the package to npm. A version like `2.1.0-beta.1` goes to the npm tag `next`, not `latest`. It refuses a version that already exists or is not newer than every existing one, and it never moves a tag.
+6. If only the **Publish to npm** job fails because of npm or its setup, fix that and use **Re-run failed jobs** on that run, within 30 days. It succeeds without publishing again if npm already has the package. If the cause is in this repository, a re-run still uses the old commit, so release a new patch version instead.
+
+### npm trusted publishing (one-time setup)
+
+The Release workflow signs in to npm with a short-lived GitHub identity. No npm token is stored. On npmjs.com, open the package's **Settings > Trusted publishing**, add **GitHub Actions**, and enter:
+
+- Organization or user: `jumas45`
+- Repository: `tabcron`
+- Workflow filename: `release.yml`
+- Environment name: leave empty
+- Allowed actions: turn on `npm publish`. New setups allow only `npm stage publish` by default.
+
+These values are case-sensitive, and npm does not check them until the first publish. To change them, delete the setup and add it again.
+
+Anyone with write access to the repository can publish through this setup, because they can run a changed workflow from any branch. To limit it to `main`, create a GitHub environment that allows only `main`, set it on the `npm` job, and enter its name on npmjs.com.
+
+npm removes the setup if nothing is published through it within 2 days, so add it on the day of a release. See the [npm documentation](https://docs.npmjs.com/trusted-publishers).
