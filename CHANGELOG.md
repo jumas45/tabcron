@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.3] - 2026-12-30
+
+The library is unchanged from 2.0.2.
+
+### Changed
+- npm package description and keywords, so the package is easier to find in search.
+
 ## [2.0.2] - 2026-12-29
 
 The library is unchanged from 2.0.1.
@@ -132,7 +139,8 @@ The library is unchanged from 2.0.0.
 - Preempted unresponsive handlers that ignore `AbortSignal` by racing `handler(ctx)` against the timeout via `Promise.race`.
 - Upgraded IndexedDB with a compound `byJobStartedAt` cursor index for bounded newest-first run queries and atomic cascade deletion of runs inside `deleteJob()`.
 
-[Unreleased]: https://github.com/jumas45/tabcron/compare/v2.0.2...HEAD
+[Unreleased]: https://github.com/jumas45/tabcron/compare/v2.0.3...HEAD
+[2.0.3]: https://github.com/jumas45/tabcron/compare/v2.0.2...v2.0.3
 [2.0.2]: https://github.com/jumas45/tabcron/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/jumas45/tabcron/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/jumas45/tabcron/compare/v1.0.1...v2.0.0
