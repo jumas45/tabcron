@@ -29,12 +29,36 @@ jobs:
     needs: check
     uses: ./.github/workflows/ci.yml
 
-  publish:
-    name: Create Tag and GitHub Release
+  # Builds the npm package before anything is published, with no write access.
+  pack:
+    name: Build npm Package
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # The "prepare" script builds dist/ first.
+      - run: mkdir package-out && npm pack --pack-destination package-out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: package-out/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Create Tag and GitHub Release
+    needs: pack
+    runs-on: ubuntu-latest
     timeout-minutes: 5
-    # The only job that can write. It runs no installed dependencies.
+    outputs:
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+    # The only job that can write to the repository. It runs no installed dependencies.
     permissions:
       contents: write
     steps:
@@ -56,3 +80,30 @@ jobs:
           --title "TabCron $TAG"
           --notes-file "$RUNNER_TEMP/notes.md"
           --prerelease="$PRERELEASE"
+
+  # Signs in through npm trusted publishing, so no npm token is stored.
+  # If this job fails, use "Re-run failed jobs": the tag already exists by then.
+  npm:
+    name: Publish to npm
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      # Trusted publishing needs npm 11.5.1 or later, which Node.js 24 includes.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-package
+      - name: Publish the package built above
+        env:
+          PRERELEASE: ${{ needs.publish.outputs.prerelease }}
+        run: |
+          npm_tag=latest
+          if [ "$PRERELEASE" = "true" ]; then
+            npm_tag=next
+          fi
+          npm publish ./tabcron-*.tgz --ignore-scripts --tag "$npm_tag"

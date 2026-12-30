@@ -72,6 +72,7 @@ Every behavior, security, performance, or compatibility claim in the docs needs 
 | The live demo survives closed tabs and network loss | CHANGELOG, use case 02 | `e2e/live-demo.spec.ts` "keeps running healthily while tabs close and the network drops" |
 | The Release workflow refuses existing or older versions, undated or empty notes, and branches other than `main` | BUILD | `tests/release.test.ts` "release checks"; `tests/release-workflow.test.mjs` "release script" |
 | The Release workflow publishes only after the full CI passes | BUILD | `tests/release-workflow.test.mjs` "release workflow" |
+| The Release workflow stores no npm token, and a prerelease does not become `latest` | BUILD | `tests/release-workflow.test.mjs` "stores no npm token", "keeps a prerelease away from the latest tag" |
 | No known vulnerabilities in dependencies | README badge | `.github/workflows/ci.yml` "npm audit" |
 
 Minimum browser versions in the README come from published support tables. No test covers them.

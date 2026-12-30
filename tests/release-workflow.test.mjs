@@ -49,20 +49,53 @@ describe('release script', () => {
 });
 
 describe('release workflow', () => {
-  const release = readFileSync('.github/workflows/release.yml', 'utf8');
-  const publish = release.slice(release.indexOf('\n  publish:'));
+  // Without comment lines, so a comment can neither satisfy nor break a check.
+  const release = readFileSync('.github/workflows/release.yml', 'utf8').replace(/^ *#.*\n/gm, '');
+  /** The text of one job, up to the next job. */
+  const job = (name) => {
+    const start = release.indexOf(`\n  ${name}:\n`);
+    if (start < 0) return '';
+    const rest = release.slice(start + 1);
+    const end = rest.search(/\n  [a-z]+:\n/);
+    return end < 0 ? rest : rest.slice(0, end + 1);
+  };
 
-  it('starts only by hand and publishes only after the full CI passed', () => {
+  it('starts only by hand and releases only after the full CI passed', () => {
     expect(release).toMatch(/\non:\n  workflow_dispatch:\n\n/);
-    expect(release).toMatch(/\n  verify:\n(    .*\n)*?    needs: check\n    uses: \.\/\.github\/workflows\/ci\.yml\n/);
-    expect(publish).toMatch(/\n    needs: verify\n/);
+    expect(job('verify')).toMatch(/\n    needs: check\n    uses: \.\/\.github\/workflows\/ci\.yml\n/);
+    expect(job('pack')).toMatch(/\n    needs: verify\n/);
+    expect(job('publish')).toMatch(/\n    needs: pack\n/);
     expect(readFileSync('.github/workflows/ci.yml', 'utf8')).toMatch(/\n  workflow_call:\n/);
   });
 
   it('gives write access to the publish job alone and releases the tested commit', () => {
-    expect(release.match(/: write/g)).toHaveLength(1);
-    expect(publish).toContain('contents: write');
-    expect(publish).toContain('--target "$GITHUB_SHA"');
-    expect(publish).not.toMatch(/npm |npx /);
+    expect(release.match(/contents: write/g)).toHaveLength(1);
+    expect(job('publish')).toContain('contents: write');
+    expect(job('publish')).toContain('--target "$GITHUB_SHA"');
+    expect(job('publish')).not.toMatch(/npm |npx /);
+  });
+
+  it('publishes to npm only after the tag and release exist', () => {
+    expect(job('npm')).toMatch(/\n    needs: publish\n/);
+    expect(job('npm')).toContain('npm publish');
+    expect(release.match(/npm publish/g)).toHaveLength(1);
+  });
+
+  it('lets only the npm job sign in to npm, and runs no project or dependency code there', () => {
+    expect(release.match(/: write/g)).toHaveLength(2);
+    expect(job('npm')).toMatch(/\n    permissions:\n      id-token: write\n    steps:/);
+    expect(job('npm')).toContain('--ignore-scripts');
+    expect(job('npm')).not.toMatch(/npm (ci|install|run)|npx |actions\/checkout/);
+  });
+
+  it('stores no npm token', () => {
+    expect(job('npm')).not.toBe('');
+    expect(release).not.toMatch(/secrets\.|NODE_AUTH_TOKEN|NPM_TOKEN/);
+  });
+
+  it('keeps a prerelease away from the latest tag', () => {
+    expect(job('publish')).toContain('prerelease: ${{ steps.plan.outputs.prerelease }}');
+    expect(job('npm')).toContain('PRERELEASE: ${{ needs.publish.outputs.prerelease }}');
+    expect(job('npm')).toMatch(/if \[ "\$PRERELEASE" = "true" \]; then\n\s+npm_tag=next\n/);
   });
 });
