@@ -18,8 +18,8 @@ The Release workflow also publishes to npm, using npm trusted publishing (OIDC).
 - No npm token is stored.
 
 ### Negative / Trade-offs
-- Anyone who can run the Release workflow on `main` can publish to npm.
-- Publishing happens last, so npm can fail after the tag exists. "Re-run failed jobs" recovers from that.
+- Anyone with write access to the repository can publish to npm. The `main` check is in the workflow itself, and a branch can change its own copy. npm trusts the workflow's file name, not the branch. A GitHub environment limited to `main` would close this; `docs/BUILD.md` describes it.
+- Publishing happens last, so npm can fail after the tag exists. "Re-run failed jobs" recovers unless the cause is in the repository, which needs a new version.
 - It needs a one-time setup on npmjs.com, which cannot be tested before the first release that uses it.
 
 ## Alternatives Considered

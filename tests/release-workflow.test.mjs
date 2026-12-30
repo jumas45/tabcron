@@ -1,7 +1,8 @@
 // Plain JavaScript, so the library's type check does not need Node's types.
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -56,7 +57,7 @@ describe('release workflow', () => {
     const start = release.indexOf(`\n  ${name}:\n`);
     if (start < 0) return '';
     const rest = release.slice(start + 1);
-    const end = rest.search(/\n  [a-z]+:\n/);
+    const end = rest.search(/\n  [\w-]+:\n/);
     return end < 0 ? rest : rest.slice(0, end + 1);
   };
 
@@ -81,11 +82,35 @@ describe('release workflow', () => {
     expect(release.match(/npm publish/g)).toHaveLength(1);
   });
 
+  it('has exactly the expected jobs, none of which can skip a failed check', () => {
+    const names = [...release.slice(release.indexOf('\njobs:\n')).matchAll(/\n  ([\w-]+):\n/g)].map((m) => m[1]);
+    expect(names).toEqual(['check', 'verify', 'pack', 'publish', 'npm']);
+    expect(release).not.toMatch(/\n\s+(- )?(if|continue-on-error):/);
+  });
+
   it('lets only the npm job sign in to npm, and runs no project or dependency code there', () => {
-    expect(release.match(/: write/g)).toHaveLength(2);
+    expect(release).toMatch(/\npermissions:\n  contents: read\n\n/);
+    expect(release.match(/permissions:|id-token|write/g)).toEqual(['permissions:', 'permissions:', 'write', 'permissions:', 'id-token', 'write']);
     expect(job('npm')).toMatch(/\n    permissions:\n      id-token: write\n    steps:/);
-    expect(job('npm')).toContain('--ignore-scripts');
-    expect(job('npm')).not.toMatch(/npm (ci|install|run)|npx |actions\/checkout/);
+    // Pinned to exact commits, because these run where npm sign-in is possible.
+    const uses = [...job('npm').matchAll(/uses: (\S+)/g)].map((m) => m[1]);
+    expect(uses).toHaveLength(2);
+    expect(uses[0]).toMatch(/^actions\/setup-node@[0-9a-f]{40}$/);
+    expect(uses[1]).toMatch(/^actions\/download-artifact@[0-9a-f]{40}$/);
+    expect(job('npm').match(/run:/g)).toHaveLength(1);
+    expect(job('npm').match(/\bnpm (?!job)[a-z]+/g)).toEqual(['npm view', 'npm publish']);
+    expect(job('npm')).not.toMatch(/npx|\bnode [^-]|\btar\b/);
+  });
+
+  it('uses a Node.js version whose npm supports trusted publishing', () => {
+    expect(Number(/node-version: (\d+)/.exec(job('npm'))?.[1])).toBeGreaterThanOrEqual(24);
+  });
+
+  it('hands over the package under one name, for as long as GitHub allows a re-run', () => {
+    const name = (text) => /\n          name: (\S+)\n/.exec(text)?.[1];
+    expect(name(job('pack'))).toBe('npm-package');
+    expect(name(job('npm'))).toBe('npm-package');
+    expect(job('pack')).toContain('retention-days: 30');
   });
 
   it('stores no npm token', () => {
@@ -93,9 +118,56 @@ describe('release workflow', () => {
     expect(release).not.toMatch(/secrets\.|NODE_AUTH_TOKEN|NPM_TOKEN/);
   });
 
-  it('keeps a prerelease away from the latest tag', () => {
+  it('passes the prerelease result on to the npm job', () => {
     expect(job('publish')).toContain('prerelease: ${{ steps.plan.outputs.prerelease }}');
     expect(job('npm')).toContain('PRERELEASE: ${{ needs.publish.outputs.prerelease }}');
-    expect(job('npm')).toMatch(/if \[ "\$PRERELEASE" = "true" \]; then\n\s+npm_tag=next\n/);
+  });
+
+  describe('npm publish step', () => {
+    const script = (/\n        run: \|\n((?:          .*\n|\n)+)/.exec(`${job('npm')}\n`)?.[1] ?? 'exit 99\n').replace(/^ {10}/gm, '');
+    const integrity = `sha512-${createHash('sha512').update('package').digest('base64')}`;
+
+    /** Runs the workflow's real script with a stand-in for npm that records its arguments. */
+    function runStep({ prerelease = 'false', published = '', files = ['tabcron-2.1.0.tgz'] } = {}) {
+      const dir = mkdtempSync(join(tmpdir(), 'tabcron-npm-'));
+      try {
+        for (const file of files) writeFileSync(join(dir, file), 'package');
+        writeFileSync(join(dir, 'npm'), '#!/bin/bash\nif [ "$1" = view ]; then\n  [ -n "$PUBLISHED" ] && echo "$PUBLISHED" && exit 0\n  exit 1\nfi\necho "$@" >> calls\n', { mode: 0o755 });
+        // The flags GitHub uses for "shell: bash".
+        const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+          cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, PRERELEASE: prerelease, PUBLISHED: published },
+        });
+        const calls = join(dir, 'calls');
+        return { ok: result.status === 0, calls: existsSync(calls) ? readFileSync(calls, 'utf8') : '' };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    it('publishes a stable version as latest', () => {
+      expect(runStep()).toEqual({ ok: true, calls: 'publish ./tabcron-2.1.0.tgz --ignore-scripts --tag latest\n' });
+    });
+
+    it('keeps a prerelease away from the latest tag', () => {
+      expect(runStep({ prerelease: 'true', files: ['tabcron-2.1.0-beta.1.tgz'] }))
+        .toEqual({ ok: true, calls: 'publish ./tabcron-2.1.0-beta.1.tgz --ignore-scripts --tag next\n' });
+    });
+
+    it('publishes nothing when it does not know whether this is a prerelease', () => {
+      expect(runStep({ prerelease: '' })).toEqual({ ok: false, calls: '' });
+    });
+
+    it('succeeds on a re-run when npm already has this exact package', () => {
+      expect(runStep({ published: integrity })).toEqual({ ok: true, calls: '' });
+    });
+
+    it('fails when npm has a different package under this version', () => {
+      expect(runStep({ published: 'sha512-other' })).toEqual({ ok: false, calls: '' });
+    });
+
+    it('fails unless there is exactly one package', () => {
+      expect(runStep({ files: [] })).toEqual({ ok: false, calls: '' });
+      expect(runStep({ files: ['tabcron-2.1.0.tgz', 'tabcron-2.2.0.tgz'] })).toEqual({ ok: false, calls: '' });
+    });
   });
 });

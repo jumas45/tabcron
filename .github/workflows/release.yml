@@ -49,7 +49,8 @@ jobs:
           name: npm-package
           path: package-out/*.tgz
           if-no-files-found: error
-          retention-days: 7
+          # As long as GitHub allows a re-run.
+          retention-days: 30
 
   publish:
     name: Create Tag and GitHub Release
@@ -91,19 +92,36 @@ jobs:
     permissions:
       id-token: write
     steps:
+      # Actions here are pinned to exact commits, because this job can sign in to npm.
       # Trusted publishing needs npm 11.5.1 or later, which Node.js 24 includes.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: npm-package
       - name: Publish the package built above
         env:
           PRERELEASE: ${{ needs.publish.outputs.prerelease }}
+        shell: bash
         run: |
-          npm_tag=latest
-          if [ "$PRERELEASE" = "true" ]; then
-            npm_tag=next
+          case "$PRERELEASE" in
+            true) npm_tag=next ;;
+            false) npm_tag=latest ;;
+            *) echo "::error::Unknown prerelease value."; exit 1 ;;
+          esac
+          files=(./tabcron-*.tgz)
+          if [ "${#files[@]}" -ne 1 ] || [ ! -f "${files[0]}" ]; then
+            echo "::error::Expected exactly one package."; exit 1
           fi
-          npm publish ./tabcron-*.tgz --ignore-scripts --tag "$npm_tag"
+          version="${files[0]#./tabcron-}"
+          version="${version%.tgz}"
+          # On a re-run, npm may already have this package.
+          built="sha512-$(openssl dgst -sha512 -binary "${files[0]}" | base64 | tr -d '\n')"
+          published="$(npm view "tabcron@$version" dist.integrity 2>/dev/null || true)"
+          if [ "$published" = "$built" ]; then
+            echo "This exact package is already published."; exit 0
+          elif [ -n "$published" ]; then
+            echo "::error::A different package is already published as $version."; exit 1
+          fi
+          npm publish "${files[0]}" --ignore-scripts --tag "$npm_tag"
